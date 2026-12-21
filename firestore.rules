@@ -1,0 +1,2140 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model (Multi-Tenant Smart Cafe SaaS Platform)
+    // ===============================================================
+    //
+    // Collection: system
+    // Document ID: 'init' (singleton legacy default-cafe bootstrap lock)
+    // Fields:
+    //   - id: string ('init', required, immutable)
+    //   - owner_uid: string (Firebase Auth UID of initial owner, required, immutable)
+    //   - initialized_at: string (ISO 8601 timestamp, required, immutable)
+    //
+    // Collection: platform_config
+    // Document ID: 'billing' (Platform Founder UPI & SaaS subscription plans)
+    // Fields:
+    //   - id: string ('billing', required, immutable)
+    //   - platform_name: string (1..80, required)
+    //   - platform_upi_vpa: string (0..80, required)
+    //   - platform_upi_name: string (1..80, required)
+    //   - support_whatsapp: string (0..24, required)
+    //   - plans: list of PlatformPlan maps (1..10, required)
+    //   - updated_at: string (ISO 8601, required)
+    //
+    // Collection: subscription_requests
+    // Document ID: {reqId} (owner-submitted UPI UTR onboarding requests; CONTAINS pin_hash)
+    // Fields:
+    //   - id: string (== reqId, 1..80, required, immutable)
+    //   - cafe_id: string (1..50, required, immutable)
+    //   - owner_uid: string (1..128, required, immutable)
+    //   - owner_name: string (1..80, required)
+    //   - owner_email: string (0..120, required)
+    //   - owner_phone: string (0..24, required)
+    //   - cafe_name: string (1..80, required)
+    //   - cafe_tagline: string (0..120, required)
+    //   - cafe_upi_vpa: string (3..80, required)
+    //   - pin_hash: string (64-char SHA-256 hex, required, immutable)
+    //   - plan_id: string ('starter' | 'pro' | 'annual', required)
+    //   - plan_name: string (1..60, required)
+    //   - amount: number (> 0, <= 500000, required)
+    //   - duration_days: int (1..3660, required)
+    //   - utr_number: string (6..48, required)
+    //   - status: string ('pending' | 'approved' | 'rejected', required)
+    //   - rejection_reason: string (0..300, optional)
+    //   - created_at: string (ISO 8601, required, immutable)
+    //   - reviewed_at: string | null (ISO 8601, required)
+    //   - reviewed_by: string | null (1..120, required)
+    //
+    // Collection: staff_users
+    // Document ID: {staffUid} (matches Firebase Auth UID)
+    // Fields (CONTAINS SENSITIVE DATA: email, pin_hash — restricted read):
+    //   - id: string (== staffUid, required, immutable)
+    //   - uid: string (== staffUid, required, immutable)
+    //   - cafe_id: string (1..50, optional for legacy 'brew-and-co' docs, immutable)
+    //   - name: string (1..80 chars, required)
+    //   - email: string (valid email, <= 120 chars, required, immutable)
+    //   - role: string ('owner' | 'waiter' | 'kitchen', required)
+    //   - pin_hash: string (64-char SHA-256 hex, required)
+    //   - is_active: bool (required)
+    //   - created_at: string (ISO 8601, required, immutable)
+    //
+    // Collection: staff_invites
+    // Document ID: {emailId} (lowercased email; CONTAINS SENSITIVE DATA: pin_hash)
+    // Fields:
+    //   - id: string (== emailId, valid lowercased email, required)
+    //   - cafe_id: string (1..50, optional for legacy 'brew-and-co' invites)
+    //   - email: string (== emailId, valid lowercased email, required)
+    //   - name: string (1..80 chars, required)
+    //   - role: string ('owner' | 'waiter' | 'kitchen', required)
+    //   - pin_hash: string (64-char SHA-256 hex, required)
+    //   - invited_by: string (1..80 chars, required)
+    //   - created_at: string (ISO 8601, required)
+    //
+    // Collection: cafes
+    // Document ID: {cafeId} (e.g. 'brew-and-co' or slugified tenant id)
+    // Fields:
+    //   - id: string (== cafeId, required, immutable)
+    //   - name, tagline, logo_url, gstin, wifi_name, wifi_pass, instagram_handle, upi_vpa, upi_name: string (bounded)
+    //   - contact_email (0..120), contact_phone (0..24), location (0..180), opening_hours (0..80): string (optional, business contact/footer branding)
+    //   - gst_rate_pct: number (0..28, required)
+    //   - happy_hour_enabled: bool (required)
+    //   - happy_hour_discount_pct: number (0..70, required)
+    //   - happy_hour_start, happy_hour_end: string (HH:mm, required)
+    //   - owner_uid: string (1..128, optional, immutable for cafe owners)
+    //   - subscription_plan: string ('starter' | 'pro' | 'annual', optional, Platform Admin only)
+    //   - subscription_status: string ('active' | 'expired' | 'suspended', optional, Platform Admin only)
+    //   - subscription_expires_at: string | null (ISO 8601, optional, Platform Admin only)
+    //   - created_at: string (ISO 8601, optional, immutable)
+    //   - updated_at: string (ISO 8601, required)
+    //
+    // Collection: tables
+    // Document ID: {tableId} ('t1'..'t6', 'counter', or '{cafeId}_tN')
+    // Fields:
+    //   - id: string (== tableId, required, immutable)
+    //   - cafe_id: string (1..50, required, immutable)
+    //   - number: int (0..500, required, immutable)
+    //   - label: string (1..40, required)
+    //   - seats: int (0..50, required)
+    //   - qr_token: string (3..64, required)
+    //   - is_active: bool (required)
+    //   - is_takeaway: bool (required, immutable)
+    //   - status: string ('idle' | 'ordering' | 'eating' | 'bill' | 'help', required)
+    //   - active_order_id: string | null (1..80 if string, required)
+    //   - active_guest_uid: string | null (1..128 if string, optional)
+    //   - available_after: string | null (1..40 if string, optional)
+    //   - updated_at: string (ISO 8601, required)
+    //
+    // Collection: public_tables
+    // Document ID: {qrToken} (non-PII table + cafe snapshot for QR landing; no wifi_pass; no list)
+    // Fields:
+    //   - id (== qrToken), cafe_id (optional), table_id, label, seats, is_takeaway, is_active
+    //   - cafe_name, cafe_logo_url (optional, <= 300), contact_email (optional, 0..120), location (optional, 0..180)
+    //   - tagline, happy_hour_enabled, happy_hour_discount_pct, happy_hour_start, happy_hour_end
+    //
+    // Collection: menu_categories
+    // Document ID: {catId}
+    // Fields:
+    //   - id: string (== catId, required, immutable)
+    //   - cafe_id: string (1..50, optional for legacy docs)
+    //   - name: string (1..60, required)
+    //   - name_hi: string (1..80, required)
+    //   - station: string ('coffee' | 'cold' | 'kitchen' | 'bakery', required)
+    //   - sort_order: int (0..1000, required)
+    //
+    // Collection: menu_items
+    // Document ID: {itemId}
+    // Fields:
+    //   - id: string (== itemId, required, immutable)
+    //   - cafe_id: string (1..50, optional for legacy docs)
+    //   - category_id, station, name, name_hi, desc, desc_hi, photo_url, illustration_type
+    //   - price, cost_price, prep_minutes, sort_order (optional)
+    //   - is_veg, is_available, happy_hour_eligible (optional)
+    //   - allergens (list <= 15), upsell_deal (map | null), options (list <= 20)
+    //
+    // Collection: counters
+    // Document ID: 'orders' or 'orders_{cafeId}'
+    // Fields:
+    //   - last_number: int (0..10000000, strictly monotonic +1 on update, required)
+    //   - updated_at: string (ISO 8601, required)
+    //
+    // Collection: idempotency_keys
+    // Document ID: {key} (3..140 chars)
+    // Fields:
+    //   - type: string ('order' | 'payment', required)
+    //   - target_id: string (1..100, required)
+    //   - created_at: string (ISO 8601, required)
+    //
+    // Collection: orders
+    // Document ID: {orderId}
+    // Fields:
+    //   - id, cafe_id (optional), cafe_name (optional), order_number, table_id, table_label, qr_token, is_takeaway, token_code
+    //   - guest_uid (immutable), guest_name, guest_count, status, note, idem_key (immutable)
+    //   - subtotal, discount, tax, total, prep_eta_minutes, items (1..20 OrderItems)
+    //   - placed_at (immutable), confirmed_at, preparing_at, ready_at, served_at, paid_at, updated_at
+    //
+    // Collection: bills
+    // Document ID: {billId}
+    // Fields:
+    //   - id, cafe_id (optional), order_id (immutable), order_ids (optional, list 1..50), table_id, table_label, guest_uid (immutable), invoice_no (immutable)
+    //   - subtotal, discount, tax, tip, total, paid_amount
+    //   - loyalty_discount (optional, >= 0), loyalty_points_used (optional, int 0..100000), loyalty_points_awarded (optional, int 0..100)
+    //   - split_ways (1 | 2 | 3), payers (list length == split_ways), status ('unpaid' | 'partially_paid' | 'paid')
+    //   - created_at (immutable), updated_at
+    //
+    // Collection: payments
+    // Document ID: {paymentId}
+    // Fields:
+    //   - id, cafe_id (optional), bill_id, order_id, order_number, table_id, table_label, guest_uid (all immutable)
+    //   - payer_index (0..2), payer_label, amount (> 0), tip_amount (>= 0), provider ('upi_qr' | 'cash' | 'paytm_pg')
+    //   - upi_ref, upi_note, upi_url, idem_key, expires_at, created_at (immutable)
+    //   - status ('pending' | 'awaiting_confirm' | 'confirmed' | 'rejected' | 'expired' | 'refund_noted')
+    //   - utr_last6 (0..6 digits), confirmed_by, confirmed_at
+    //
+    // Collection: waiter_calls
+    // Document ID: {callId}
+    // Fields:
+    //   - id, cafe_id (optional), table_id, table_label, guest_uid (immutable), reason ('General' | 'Water' | 'Napkins' | 'Bill')
+    //   - status ('open' | 'acked' | 'resolved'), created_at (immutable), acked_at, acked_by
+    //
+    // Collection: reviews
+    // Document ID: {reviewId} ('rev_' + orderId for guest submissions; NO PII stored)
+    // Fields:
+    //   - id, cafe_id (optional), cafe_name (optional), order_id (immutable), order_number (immutable), table_label (immutable), guest_uid (immutable)
+    //   - guest_name, stars (1..5), comment (<= 500), receipt_sent, loyalty_points_earned, created_at (immutable)
+    //
+    // Collection: receipts
+    // Document ID: {receiptId} (CONTAINS PII: recipient email/phone — owner & staff of cafe or guest owner)
+    // Fields:
+    //   - id, cafe_id (optional), order_id (immutable), guest_uid (immutable), channel, recipient, status, sent_at
+    //
+    // Collection: loyalty_accounts
+    // Document ID: {cafeId}_{uid} or legacy {uid}
+    // Fields:
+    //   - id (== docId, immutable), cafe_id (optional), cafe_name (optional), guest_uid (== uid, immutable)
+    //   - guest_name, points (int 0..1000000), visits, last_order_id, updated_at
+    //
+    // Collection: quiz_sessions
+    // Document ID: {tableId} (must reference existing table in /tables)
+    // Fields:
+    //   - id (== tableId, immutable), table_id (== tableId, immutable), round, question_index, players (map <= 10), updated_at
+    //
+    // Collection: audit_log
+    // Document ID: {logId} (append-only for active staff, scoped by cafe_id)
+    // Fields:
+    //   - id, cafe_id (optional), actor_uid (== request.auth.uid), actor_name, actor_role, action, entity, entity_id, meta, at
+    //
+    // Collection: reconciliations
+    // Document ID: {reportId} (append-only for active owner, scoped by cafe_id)
+    // Fields:
+    //   - id, cafe_id (optional), date, uploaded_by, total_paytm_rows, matched_count, paid_in_software_not_paytm, paid_in_paytm_not_software, created_at
+    //
+    // Collection: customers
+    // Document ID: {uid} (CONTAINS PII: email, phone — self or legacy 'brew-and-co' staff/owner)
+    // Fields:
+    //   - id (== uid, immutable), uid (== uid, immutable), cafe_id (optional), name, email, phone, photo_url
+    //   - visits, total_orders, total_spent, loyalty_points, favorite_items, notes, tags
+    //   - last_order_at, created_at (immutable), updated_at
+    //
+    // Collection: cafe_customers
+    // Document ID: {cafeId}_{uid} (Per-cafe isolated CRM; CONTAINS PII: email, phone)
+    // Fields:
+    //   - id (== {cafeId}_{uid}, immutable), uid (== uid, immutable), cafe_id (== cafeId, immutable), cafe_name (optional)
+    //   - name, email, phone, photo_url, visits, total_orders, total_spent, loyalty_points
+    //   - favorite_items, notes, tags, last_order_at, created_at (immutable), updated_at
+    //
+    // Collection: customer_offers
+    // Document ID: {offerId} (append-only for active owner; readable by cafe owner or matching customer_uid)
+    // Fields:
+    //   - id (== offerId), cafe_id (optional), cafe_name (optional), customer_uid, customer_name, customer_phone
+    //   - code, discount_label, message, sent_by, created_at
+    //
+    // Collection: cafe_security
+    // Document ID: {cafeId} (GPS geo-fence & anti-fake order configuration per cafe)
+    // Fields:
+    //   - id (== cafeId, required, immutable), cafe_id (== cafeId, required, immutable)
+    //   - anti_fake_order_enabled: bool (required)
+    //   - dine_in_pin: string | null (0..20, optional)
+    //   - pin_version: int (>= 1, required)
+    //   - geo_mode: string ('gps_or_pin' | 'strict_gps', optional)
+    //   - cafe_lat: number | null (-90..90, optional)
+    //   - cafe_lng: number | null (-180..180, optional)
+    //   - geo_radius_m: number (10..5000, required)
+    //   - updated_at: string (ISO 8601, required)
+    //
+    // Collection: table_checkins
+    // Document ID: {cafeId}_{tableId}_{guestUid}
+    // Fields:
+    //   - id (== docId, required, immutable), cafe_id (1..50, required, immutable)
+    //   - table_id (1..50, required, immutable), guest_uid (1..128, required, immutable)
+    //   - method ('gps' | 'pin', required), pin_version (int >= 1, required)
+    //   - expires_at (ISO 8601, required), created_at (ISO 8601, required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Core Auth, Platform Admin & Multi-Tenant RBAC Helper Functions
+    // ===============================================================
+
+    function signedIn() {
+      return request.auth != null &&
+        (!('firebase' in request.auth.token) ||
+          !('sign_in_provider' in request.auth.token.firebase) ||
+          request.auth.token.firebase.sign_in_provider != 'anonymous');
+    }
+
+    function isAuthenticated() {
+      return signedIn();
+    }
+
+    function isSignedInNonAnonymous() {
+      return signedIn();
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isPlatformAdmin() {
+      return signedIn() && (
+        request.auth.uid == 'CuZ42KZZtjZ99WohUdYRVmVPIS83' ||
+        ('email_verified' in request.auth.token &&
+          request.auth.token.email_verified == true &&
+          'email' in request.auth.token &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'arpitsinghyadav56@gmail.com')
+      );
+    }
+
+    function hasMatchingTokenEmail(emailId) {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == emailId;
+    }
+
+    function staffExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/staff_users/$(request.auth.uid));
+    }
+
+    function staffDoc() {
+      return get(/databases/$(database)/documents/staff_users/$(request.auth.uid));
+    }
+
+    function staffCafeId() {
+      return staffDoc().data.get('cafe_id', 'brew-and-co');
+    }
+
+    function docCafeMatches(data) {
+      return data.get('cafe_id', 'brew-and-co') == staffCafeId();
+    }
+
+    function cafeIdImmutableIfSet() {
+      return !('cafe_id' in resource.data)
+        ? (!('cafe_id' in request.resource.data) || request.resource.data.cafe_id == 'brew-and-co')
+        : request.resource.data.get('cafe_id', '') == resource.data.cafe_id;
+    }
+
+    function isStaffDocActiveWithRole(s, allowedRoles) {
+      return s.is_active == true && s.role in allowedRoles;
+    }
+
+    function hasActiveStaffMatch(s, data, allowedRoles) {
+      return isStaffDocActiveWithRole(s, allowedRoles) &&
+        data.get('cafe_id', 'brew-and-co') == s.get('cafe_id', 'brew-and-co');
+    }
+
+    function isActiveStaff() {
+      return staffExists() &&
+        isStaffDocActiveWithRole(staffDoc().data, ['owner', 'waiter', 'kitchen']);
+    }
+
+    function isActiveWaiterOrOwner() {
+      return staffExists() &&
+        isStaffDocActiveWithRole(staffDoc().data, ['owner', 'waiter']);
+    }
+
+    function isActiveOwner() {
+      return staffExists() &&
+        isStaffDocActiveWithRole(staffDoc().data, ['owner']);
+    }
+
+    function isOwnerOfCafe(cafeId) {
+      return isActiveOwner() && staffCafeId() == cafeId;
+    }
+
+    function systemNotInitialized() {
+      return !exists(/databases/$(database)/documents/system/init);
+    }
+
+    // ===============================================================
+    // Schema, Type & Validation Helper Functions
+    // ===============================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasExactFields(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 120 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$');
+    }
+
+    function isIsoPrefixDate(val) {
+      return val is string && val.size() >= 20 && val.size() <= 40 && val.matches('^\\d{4}-\\d{2}-\\d{2}T.*');
+    }
+
+    function isValidOptionalDate(val) {
+      return val == null || isValidDateString(val);
+    }
+
+    function isValidStation(st) {
+      return st in ['coffee', 'cold', 'kitchen', 'bakery'];
+    }
+
+    function isValidStrListElem(arr, idx, minLen, maxLen) {
+      return arr.size() <= idx || isValidStr(arr[idx], minLen, maxLen);
+    }
+
+    function isValidStrListGroup5(arr, start, minLen, maxLen) {
+      return isValidStrListElem(arr, start, minLen, maxLen) &&
+        isValidStrListElem(arr, start + 1, minLen, maxLen) &&
+        isValidStrListElem(arr, start + 2, minLen, maxLen) &&
+        isValidStrListElem(arr, start + 3, minLen, maxLen) &&
+        isValidStrListElem(arr, start + 4, minLen, maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidSystemInit(data, docId) {
+      return docId == 'init' &&
+        hasExactFields(data, ['id', 'owner_uid', 'initialized_at']) &&
+        data.id == 'init' &&
+        isValidStr(data.owner_uid, 1, 128) &&
+        isValidDateString(data.initialized_at);
+    }
+
+    function isValidPlatformBillingConfig(data, docId) {
+      return docId == 'billing' &&
+        hasExactFields(data, [
+          'id', 'platform_name', 'platform_upi_vpa', 'platform_upi_name',
+          'support_whatsapp', 'plans', 'updated_at'
+        ]) &&
+        data.id == 'billing' &&
+        isValidStr(data.platform_name, 1, 80) &&
+        isValidStr(data.platform_upi_vpa, 0, 80) &&
+        isValidStr(data.platform_upi_name, 1, 80) &&
+        isValidStr(data.support_whatsapp, 0, 24) &&
+        data.plans is list &&
+        data.plans.size() >= 1 &&
+        data.plans.size() <= 10 &&
+        data.plans[0] is map &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidSubscriptionRequest(data, reqId) {
+      return isValidStr(reqId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'cafe_id', 'owner_uid', 'owner_name', 'owner_email', 'owner_phone',
+          'cafe_name', 'cafe_tagline', 'cafe_upi_vpa', 'pin_hash',
+          'plan_id', 'plan_name', 'amount', 'duration_days', 'utr_number',
+          'status', 'created_at', 'reviewed_at', 'reviewed_by'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'owner_uid', 'owner_name', 'owner_email', 'owner_phone',
+          'cafe_name', 'cafe_tagline', 'cafe_upi_vpa', 'pin_hash',
+          'plan_id', 'plan_name', 'amount', 'duration_days', 'utr_number',
+          'status', 'rejection_reason', 'created_at', 'reviewed_at', 'reviewed_by'
+        ]) &&
+        data.id == reqId &&
+        isValidStr(data.cafe_id, 1, 50) &&
+        isValidStr(data.owner_uid, 1, 128) &&
+        isValidStr(data.owner_name, 1, 80) &&
+        isValidStr(data.owner_email, 0, 120) &&
+        isValidStr(data.owner_phone, 0, 24) &&
+        isValidStr(data.cafe_name, 1, 80) &&
+        isValidStr(data.cafe_tagline, 0, 120) &&
+        isValidStr(data.cafe_upi_vpa, 3, 80) &&
+        data.pin_hash is string &&
+        data.pin_hash.matches('^[a-f0-9]{64}$') &&
+        data.plan_id in ['starter', 'pro', 'annual'] &&
+        isValidStr(data.plan_name, 1, 60) &&
+        data.amount is number && data.amount > 0 && data.amount <= 500000 &&
+        data.duration_days is int && data.duration_days >= 1 && data.duration_days <= 3660 &&
+        isValidStr(data.utr_number, 6, 48) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('rejection_reason' in data) || isValidStr(data.rejection_reason, 0, 300)) &&
+        isValidDateString(data.created_at) &&
+        isValidOptionalDate(data.reviewed_at) &&
+        (data.reviewed_by == null || isValidStr(data.reviewed_by, 1, 120));
+    }
+
+    function isValidStaffUser(data, staffUid) {
+      return hasRequiredFields(data, [
+          'id', 'uid', 'name', 'email', 'role', 'pin_hash', 'is_active', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'uid', 'cafe_id', 'name', 'email', 'role', 'pin_hash', 'is_active', 'created_at'
+        ]) &&
+        isValidStr(data.id, 1, 128) &&
+        data.id == staffUid &&
+        data.uid == staffUid &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.name, 1, 80) &&
+        isValidEmail(data.email) &&
+        data.role in ['owner', 'waiter', 'kitchen'] &&
+        data.pin_hash is string &&
+        data.pin_hash.matches('^[a-f0-9]{64}$') &&
+        data.is_active is bool &&
+        isValidDateString(data.created_at);
+    }
+
+    function isValidStaffInvite(data, emailId) {
+      return hasRequiredFields(data, [
+          'id', 'email', 'name', 'role', 'pin_hash', 'invited_by', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'email', 'name', 'role', 'pin_hash', 'invited_by', 'created_at'
+        ]) &&
+        isValidEmail(emailId) &&
+        emailId == emailId.lower() &&
+        data.id == emailId &&
+        data.email == emailId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.name, 1, 80) &&
+        data.role in ['owner', 'waiter', 'kitchen'] &&
+        data.pin_hash is string &&
+        data.pin_hash.matches('^[a-f0-9]{64}$') &&
+        isValidStr(data.invited_by, 1, 80) &&
+        isValidDateString(data.created_at);
+    }
+
+    function matchesStaffInvite(data, invite) {
+      return data.role == invite.role &&
+        data.pin_hash == invite.pin_hash &&
+        data.email == invite.email &&
+        data.name == invite.name &&
+        data.get('cafe_id', 'brew-and-co') == invite.get('cafe_id', 'brew-and-co') &&
+        data.is_active == true;
+    }
+
+    function canClaimStaffInvite(data, staffUid) {
+      let emailKey = ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+      return isOwner(staffUid) &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        isValidEmail(emailKey) &&
+        exists(/databases/$(database)/documents/staff_invites/$(emailKey)) &&
+        matchesStaffInvite(data, get(/databases/$(database)/documents/staff_invites/$(emailKey)).data);
+    }
+
+    function isValidCafe(data, cafeId) {
+      return hasRequiredFields(data, [
+          'id', 'name', 'tagline', 'logo_url', 'gstin', 'gst_rate_pct',
+          'wifi_name', 'wifi_pass', 'instagram_handle', 'upi_vpa', 'upi_name',
+          'happy_hour_enabled', 'happy_hour_discount_pct',
+          'happy_hour_start', 'happy_hour_end', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'name', 'tagline', 'logo_url', 'contact_email', 'contact_phone',
+          'location', 'opening_hours', 'gstin', 'gst_rate_pct',
+          'wifi_name', 'wifi_pass', 'instagram_handle', 'upi_vpa', 'upi_name',
+          'happy_hour_enabled', 'happy_hour_discount_pct',
+          'happy_hour_start', 'happy_hour_end',
+          'owner_uid', 'subscription_plan', 'subscription_status',
+          'subscription_expires_at', 'created_at', 'updated_at'
+        ]) &&
+        isValidStr(data.id, 1, 50) &&
+        data.id == cafeId &&
+        isValidStr(data.name, 1, 100) &&
+        data.tagline is string && data.tagline.size() <= 200 &&
+        data.logo_url is string &&
+        data.logo_url.size() <= 300 &&
+        (data.logo_url == '' || data.logo_url.matches('^/.*') || isValidUrl(data.logo_url)) &&
+        (!('contact_email' in data) || isValidStr(data.contact_email, 0, 120)) &&
+        (!('contact_phone' in data) || isValidStr(data.contact_phone, 0, 24)) &&
+        (!('location' in data) || isValidStr(data.location, 0, 180)) &&
+        (!('opening_hours' in data) || isValidStr(data.opening_hours, 0, 80)) &&
+        data.gstin is string && data.gstin.size() <= 20 &&
+        data.gst_rate_pct is number && data.gst_rate_pct >= 0 && data.gst_rate_pct <= 28 &&
+        data.wifi_name is string && data.wifi_name.size() <= 64 &&
+        data.wifi_pass is string && data.wifi_pass.size() <= 64 &&
+        data.instagram_handle is string && data.instagram_handle.size() <= 64 &&
+        isValidStr(data.upi_vpa, 0, 100) &&
+        isValidStr(data.upi_name, 1, 100) &&
+        data.happy_hour_enabled is bool &&
+        data.happy_hour_discount_pct is number &&
+        data.happy_hour_discount_pct >= 0 &&
+        data.happy_hour_discount_pct <= 70 &&
+        data.happy_hour_start is string &&
+        data.happy_hour_start.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        data.happy_hour_end is string &&
+        data.happy_hour_end.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        (!('owner_uid' in data) || isValidStr(data.owner_uid, 1, 128)) &&
+        (!('subscription_plan' in data) || data.subscription_plan in ['starter', 'pro', 'annual']) &&
+        (!('subscription_status' in data) || data.subscription_status in ['active', 'expired', 'suspended']) &&
+        (!('subscription_expires_at' in data) || isValidOptionalDate(data.subscription_expires_at)) &&
+        (!('created_at' in data) || isValidDateString(data.created_at)) &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidTable(data, tableId) {
+      return hasRequiredFields(data, [
+          'id', 'cafe_id', 'number', 'label', 'seats', 'qr_token',
+          'is_active', 'is_takeaway', 'status', 'active_order_id', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'number', 'label', 'seats', 'qr_token',
+          'is_active', 'is_takeaway', 'status', 'active_order_id',
+          'active_guest_uid', 'available_after', 'updated_at'
+        ]) &&
+        data.id == tableId && tableId.size() <= 50 &&
+        data.cafe_id is string && data.cafe_id.size() > 0 && data.cafe_id.size() <= 50 &&
+        data.number is int && data.number >= 0 &&
+        data.label is string && data.label.size() <= 40 &&
+        data.seats is int && data.seats >= 0 &&
+        data.qr_token is string && data.qr_token.size() <= 64 &&
+        data.is_active is bool &&
+        data.is_takeaway is bool &&
+        data.status in ['idle', 'ordering', 'eating', 'bill', 'help'] &&
+        (data.active_order_id == null || (data.active_order_id is string && data.active_order_id.size() <= 80)) &&
+        (!('active_guest_uid' in data) || data.active_guest_uid == null || isValidStr(data.active_guest_uid, 1, 128)) &&
+        (!('available_after' in data) || data.available_after == null || isValidStr(data.available_after, 1, 40)) &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidTablePatch(d, prev) {
+      return d.diff(prev).affectedKeys().hasOnly([
+          'status', 'active_order_id', 'active_guest_uid', 'available_after', 'updated_at'
+        ]) &&
+        d.status in ['idle', 'ordering', 'eating', 'bill', 'help'] &&
+        (d.active_order_id == null || (d.active_order_id is string && d.active_order_id.size() <= 80)) &&
+        (!('active_guest_uid' in d) || d.active_guest_uid == null || isValidStr(d.active_guest_uid, 1, 128)) &&
+        (!('available_after' in d) || d.available_after == null || isValidStr(d.available_after, 1, 40)) &&
+        d.updated_at is string && d.updated_at.size() <= 40;
+    }
+
+    function canGuestUpdateTable(d, prev) {
+      return prev.is_active == true &&
+        isValidTablePatch(d, prev) &&
+        (d.status == prev.status || d.status in ['ordering', 'eating', 'bill', 'help']) &&
+        (
+          d.active_order_id == prev.active_order_id ||
+          (d.active_order_id is string &&
+            getAfter(/databases/$(database)/documents/orders/$(d.active_order_id)).data.guest_uid == request.auth.uid)
+        ) &&
+        (!('active_guest_uid' in d) ||
+          d.active_guest_uid == prev.get('active_guest_uid', null) ||
+          (d.active_guest_uid == request.auth.uid &&
+            d.active_order_id is string &&
+            getAfter(/databases/$(database)/documents/orders/$(d.active_order_id)).data.guest_uid == request.auth.uid)) &&
+        (!('available_after' in d) ||
+          d.available_after == null ||
+          d.available_after == prev.get('available_after', null));
+    }
+
+    function canStaffUpdateTable(s, prev, next, tableId) {
+      return hasActiveStaffMatch(s, prev, ['owner', 'waiter', 'kitchen']) && (
+        isValidTablePatch(next, prev) ||
+        (s.role == 'owner' &&
+          isValidTable(next, tableId) &&
+          !next.diff(prev).affectedKeys().hasAny(['id', 'cafe_id', 'number', 'is_takeaway']))
+      );
+    }
+
+    function isValidPublicTable(data, qrToken) {
+      return hasRequiredFields(data, [
+          'id', 'table_id', 'label', 'seats', 'is_takeaway', 'is_active',
+          'cafe_name', 'tagline', 'happy_hour_enabled',
+          'happy_hour_discount_pct', 'happy_hour_start', 'happy_hour_end'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'table_id', 'label', 'seats', 'is_takeaway', 'is_active',
+          'cafe_name', 'cafe_logo_url', 'contact_email', 'location',
+          'tagline', 'happy_hour_enabled',
+          'happy_hour_discount_pct', 'happy_hour_start', 'happy_hour_end'
+        ]) &&
+        isValidStr(qrToken, 3, 64) &&
+        data.id == qrToken &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.table_id, 1, 50) &&
+        isValidStr(data.label, 1, 40) &&
+        data.seats is int && data.seats >= 0 &&
+        data.is_takeaway is bool &&
+        data.is_active is bool &&
+        isValidStr(data.cafe_name, 1, 100) &&
+        (!('cafe_logo_url' in data) || (data.cafe_logo_url is string && data.cafe_logo_url.size() <= 300)) &&
+        (!('contact_email' in data) || isValidStr(data.contact_email, 0, 120)) &&
+        (!('location' in data) || isValidStr(data.location, 0, 180)) &&
+        data.tagline is string && data.tagline.size() <= 200 &&
+        data.happy_hour_enabled is bool &&
+        data.happy_hour_discount_pct is number &&
+        data.happy_hour_discount_pct >= 0 &&
+        data.happy_hour_discount_pct <= 70 &&
+        data.happy_hour_start is string &&
+        data.happy_hour_start.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        data.happy_hour_end is string &&
+        data.happy_hour_end.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidMenuCategory(data, catId) {
+      return hasRequiredFields(data, ['id', 'name', 'name_hi', 'station', 'sort_order']) &&
+        hasOnlyAllowedFields(data, ['id', 'cafe_id', 'name', 'name_hi', 'station', 'sort_order']) &&
+        isValidStr(data.id, 1, 80) &&
+        data.id == catId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.name, 1, 60) &&
+        isValidStr(data.name_hi, 1, 80) &&
+        isValidStation(data.station) &&
+        data.sort_order is int && data.sort_order >= 0 && data.sort_order <= 1000;
+    }
+
+    function isValidUpsellDeal(deal) {
+      return deal is map &&
+        hasExactFields(deal, ['item_id', 'label', 'label_hi', 'deal_price']) &&
+        isValidStr(deal.item_id, 1, 80) &&
+        isValidStr(deal.label, 1, 60) &&
+        isValidStr(deal.label_hi, 1, 80) &&
+        deal.deal_price is number && deal.deal_price >= 0 && deal.deal_price <= 100000;
+    }
+
+    function isValidItemOption(opt) {
+      return opt is map &&
+        opt.keys().hasOnly(['id', 'type', 'label', 'label_hi', 'extra_price', 'is_default']) &&
+        opt.id is string && opt.id.size() <= 40 &&
+        opt.type in ['size', 'milk', 'sugar', 'addon'] &&
+        opt.label is string && opt.label.size() <= 60 &&
+        opt.label_hi is string && opt.label_hi.size() <= 80 &&
+        opt.extra_price is number && opt.extra_price >= 0 && opt.extra_price <= 50000 &&
+        (!('is_default' in opt) || opt.is_default is bool);
+    }
+
+    function isValidItemOptionsGroup(opts, start) {
+      return (opts.size() <= start || isValidItemOption(opts[start])) &&
+        (opts.size() <= start + 1 || isValidItemOption(opts[start + 1])) &&
+        (opts.size() <= start + 2 || isValidItemOption(opts[start + 2])) &&
+        (opts.size() <= start + 3 || isValidItemOption(opts[start + 3])) &&
+        (opts.size() <= start + 4 || isValidItemOption(opts[start + 4]));
+    }
+
+    function isValidItemOptions(opts) {
+      return opts is list &&
+        opts.size() <= 20 &&
+        (opts.size() == 0 || isValidItemOptionsGroup(opts, 0)) &&
+        (opts.size() <= 5 || isValidItemOptionsGroup(opts, 5)) &&
+        (opts.size() <= 10 || isValidItemOptionsGroup(opts, 10)) &&
+        (opts.size() <= 15 || isValidItemOptionsGroup(opts, 15));
+    }
+
+    function isValidMenuItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'category_id', 'station', 'name', 'name_hi', 'desc', 'desc_hi',
+          'price', 'cost_price', 'photo_url', 'illustration_type', 'is_veg',
+          'allergens', 'is_available', 'prep_minutes', 'upsell_deal', 'options'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'cafe_id', 'category_id', 'station', 'name', 'name_hi', 'desc', 'desc_hi',
+          'price', 'cost_price', 'happy_hour_eligible', 'photo_url',
+          'illustration_type', 'is_veg', 'allergens', 'is_available',
+          'prep_minutes', 'upsell_deal', 'options', 'sort_order'
+        ]) &&
+        data.id == itemId && itemId.size() <= 120 &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        data.category_id is string && data.category_id.size() <= 80 &&
+        data.station in ['coffee', 'cold', 'kitchen', 'bakery'] &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.name_hi is string && data.name_hi.size() <= 120 &&
+        data.desc is string && data.desc.size() <= 300 &&
+        data.desc_hi is string && data.desc_hi.size() <= 300 &&
+        data.price is number && data.price > 0 && data.price <= 100000 &&
+        data.cost_price is number && data.cost_price >= 0 && data.cost_price <= 100000 &&
+        (!('happy_hour_eligible' in data) || data.happy_hour_eligible is bool) &&
+        data.photo_url is string && data.photo_url.size() <= 500 &&
+        (data.photo_url == '' || data.photo_url.matches('^/.*') || isValidUrl(data.photo_url)) &&
+        data.illustration_type in [
+          'cappuccino', 'cold-coffee', 'sandwich', 'brownie', 'matcha',
+          'flat-white', 'mango-shake', 'pasta', 'croissant', 'cookie'
+        ] &&
+        data.is_veg is bool &&
+        data.allergens is list && data.allergens.size() <= 15 &&
+        (data.allergens.size() == 0 || isValidStrListGroup5(data.allergens, 0, 1, 50)) &&
+        (data.allergens.size() <= 5 || isValidStrListGroup5(data.allergens, 5, 1, 50)) &&
+        (data.allergens.size() <= 10 || isValidStrListGroup5(data.allergens, 10, 1, 50)) &&
+        data.is_available is bool &&
+        data.prep_minutes is number && data.prep_minutes >= 1 && data.prep_minutes <= 240 &&
+        (data.upsell_deal == null || isValidUpsellDeal(data.upsell_deal)) &&
+        data.options is list && data.options.size() <= 20 &&
+        (data.options.size() == 0 || isValidItemOption(data.options[0])) &&
+        (!('sort_order' in data) || (data.sort_order is number && data.sort_order >= 0 && data.sort_order <= 10000));
+    }
+
+    function isOrderCounterId(counterId) {
+      return counterId == 'orders' ||
+        counterId.matches('^orders_[a-zA-Z0-9_-]{1,50}$');
+    }
+
+    function isValidOrderCounter(data) {
+      return data.size() == 2 &&
+        data.last_number is int &&
+        data.last_number >= 0 &&
+        data.last_number <= 10000000 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidIdempotencyKey(data) {
+      return data.size() == 3 &&
+        data.type in ['order', 'payment'] &&
+        data.target_id is string && data.target_id.size() > 0 && data.target_id.size() <= 100 &&
+        isIsoPrefixDate(data.created_at);
+    }
+
+    // Full item validator run on items[0]
+    function isValidOrderItem(it) {
+      return it is map &&
+        it.size() <= 12 &&
+        it.id is string &&
+        it.item_id is string &&
+        it.name is string && it.name.size() <= 120 &&
+        it.qty is int && it.qty > 0 && it.qty <= 50 &&
+        it.unit_price is number && it.unit_price >= 0 &&
+        it.line_total is number && it.line_total >= 0 &&
+        it.station in ['coffee', 'cold', 'kitchen', 'bakery'] &&
+        it.status in ['placed', 'confirmed', 'preparing', 'ready', 'served', 'cancelled'] &&
+        it.options is map && it.options.size() <= 5 &&
+        it.options.extra_price is number && it.options.extra_price >= 0 &&
+        (!('size' in it.options) || (it.options['size'] is string && it.options['size'].size() <= 60)) &&
+        (!('note' in it) || (it.note is string && it.note.size() <= 200));
+    }
+
+    // Compact item validator for items[1..4]
+    function isValidOrderItemLite(it) {
+      return it is map &&
+        it.size() <= 12 &&
+        it.name is string && it.name.size() <= 120 &&
+        it.qty is int && it.qty > 0 &&
+        it.unit_price >= 0 &&
+        it.line_total >= 0;
+    }
+
+    // Minimal tail item validator for items[5..19] so 20-item 5-doc batches stay well below 1,000 expressions
+    function isValidOrderItemTail(it) {
+      return it is map &&
+        it.qty is int && it.qty > 0 &&
+        it.line_total >= 0;
+    }
+
+    function isValidOrderItems4To9(items, n) {
+      return isValidOrderItemLite(items[4]) &&
+        (n < 6 || isValidOrderItemTail(items[5])) &&
+        (n < 7 || isValidOrderItemTail(items[6])) &&
+        (n < 8 || isValidOrderItemTail(items[7])) &&
+        (n < 9 || isValidOrderItemTail(items[8])) &&
+        (n < 10 || isValidOrderItemTail(items[9]));
+    }
+
+    function isValidOrderItems10To14(items, n) {
+      return isValidOrderItemTail(items[10]) &&
+        (n < 12 || isValidOrderItemTail(items[11])) &&
+        (n < 13 || isValidOrderItemTail(items[12])) &&
+        (n < 14 || isValidOrderItemTail(items[13])) &&
+        (n < 15 || isValidOrderItemTail(items[14]));
+    }
+
+    function isValidOrderItems15To19(items, n) {
+      return isValidOrderItemTail(items[15]) &&
+        (n < 17 || isValidOrderItemTail(items[16])) &&
+        (n < 18 || isValidOrderItemTail(items[17])) &&
+        (n < 19 || isValidOrderItemTail(items[18])) &&
+        (n < 20 || isValidOrderItemTail(items[19]));
+    }
+
+    function isValidOrderItems(items) {
+      let n = items.size();
+      return n >= 1 &&
+        n <= 20 &&
+        isValidOrderItem(items[0]) &&
+        (n < 2 || isValidOrderItemLite(items[1])) &&
+        (n < 3 || isValidOrderItemLite(items[2])) &&
+        (n < 4 || isValidOrderItemLite(items[3])) &&
+        (n < 5 || isValidOrderItems4To9(items, n)) &&
+        (n < 11 || isValidOrderItems10To14(items, n)) &&
+        (n < 16 || isValidOrderItems15To19(items, n));
+    }
+
+    function isValidOrder(data, orderId) {
+      return hasRequiredFields(data, [
+          'id', 'order_number', 'table_id', 'table_label', 'qr_token',
+          'is_takeaway', 'token_code', 'guest_uid', 'guest_name', 'guest_count',
+          'status', 'note', 'idem_key', 'subtotal', 'discount', 'tax', 'total',
+          'prep_eta_minutes', 'items', 'placed_at', 'confirmed_at',
+          'preparing_at', 'ready_at', 'served_at', 'paid_at', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'cafe_name', 'order_number', 'table_id', 'table_label',
+          'qr_token', 'is_takeaway', 'token_code', 'guest_uid', 'guest_name',
+          'guest_count', 'status', 'note', 'idem_key', 'subtotal', 'discount',
+          'tax', 'total', 'prep_eta_minutes', 'items', 'placed_at',
+          'confirmed_at', 'preparing_at', 'ready_at', 'served_at', 'paid_at', 'updated_at'
+        ]) &&
+        data.id == orderId && orderId.size() <= 80 &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        (!('cafe_name' in data) || isValidStr(data.cafe_name, 0, 100)) &&
+        data.order_number is int && data.order_number >= 1 &&
+        data.table_id is string && data.table_id.size() <= 50 &&
+        data.table_label is string && data.table_label.size() <= 50 &&
+        data.qr_token is string && data.qr_token.size() <= 64 &&
+        data.is_takeaway is bool &&
+        (data.token_code == null || (data.token_code is string && data.token_code.size() <= 20)) &&
+        data.guest_uid is string && data.guest_uid.size() <= 128 &&
+        data.guest_name is string && data.guest_name.size() > 0 && data.guest_name.size() <= 60 &&
+        data.guest_count is int && data.guest_count >= 1 && data.guest_count <= 30 &&
+        data.status in ['placed', 'confirmed', 'preparing', 'ready', 'served', 'paid', 'cancelled'] &&
+        data.note is string && data.note.size() <= 300 &&
+        data.idem_key is string && data.idem_key.size() <= 120 &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000 &&
+        data.discount is number && data.discount >= 0 &&
+        data.tax is number && data.tax >= 0 &&
+        data.total is number &&
+        math.abs(data.total - (data.subtotal + data.tax)) < 0.01 &&
+        data.prep_eta_minutes is number && data.prep_eta_minutes >= 1 && data.prep_eta_minutes <= 240 &&
+        data.items is list &&
+        isValidOrderItems(data.items) &&
+        isValidDateString(data.placed_at) &&
+        (data.confirmed_at == null || data.confirmed_at is string) &&
+        (data.preparing_at == null || data.preparing_at is string) &&
+        (data.ready_at == null || data.ready_at is string) &&
+        (data.served_at == null || data.served_at is string) &&
+        (data.paid_at == null || data.paid_at is string) &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function canGuestCreateOrder(d) {
+      return d.guest_uid == request.auth.uid &&
+        d.status in ['placed', 'confirmed'] &&
+        (d.status == 'placed' ? d.confirmed_at == null : (d.confirmed_at is string && d.confirmed_at.size() <= 40)) &&
+        d.paid_at == null;
+    }
+
+    function isValidOrderStatusTransition(prev, next) {
+      return next == prev ||
+        (prev == 'placed' && next in ['confirmed', 'preparing', 'ready', 'served', 'paid', 'cancelled']) ||
+        (prev == 'confirmed' && next in ['preparing', 'ready', 'served', 'paid', 'cancelled']) ||
+        (prev == 'preparing' && next in ['ready', 'served', 'paid', 'cancelled']) ||
+        (prev == 'ready' && next in ['served', 'paid', 'cancelled']) ||
+        (prev == 'served' && next in ['paid', 'cancelled']);
+    }
+
+    function canStaffUpdateOrder(s, prev, next, orderId) {
+      return hasActiveStaffMatch(s, prev, ['owner', 'waiter', 'kitchen']) &&
+        isValidOrder(next, orderId) &&
+        !next.diff(prev).affectedKeys().hasAny([
+          'id', 'order_number', 'guest_uid', 'placed_at', 'idem_key', 'is_takeaway', 'token_code'
+        ]) &&
+        (!('cafe_id' in prev)
+          ? (!('cafe_id' in next) || next.cafe_id == 'brew-and-co')
+          : next.get('cafe_id', '') == prev.cafe_id) &&
+        isValidOrderStatusTransition(prev.status, next.status) &&
+        (next.status != 'paid' || prev.status == 'paid' || s.role in ['owner', 'waiter']);
+    }
+
+    function isValidBillPayer(p, expectedIdx) {
+      return p is map && p.size() == 6 &&
+        p.index is int && p.index == expectedIdx &&
+        p.label is string && p.label.size() <= 60 &&
+        p.share_amount is number && p.share_amount >= 0 &&
+        p.tip_share is number && p.tip_share >= 0 &&
+        p.status in ['unpaid', 'awaiting_confirm', 'paid'] &&
+        (p.payment_id == null || (p.payment_id is string && p.payment_id.size() <= 80));
+    }
+
+    function isValidBill(data, billId) {
+      let w = data.split_ways;
+      let p = data.payers;
+      return hasRequiredFields(data, [
+          'id', 'order_id', 'table_id', 'table_label', 'guest_uid', 'invoice_no',
+          'subtotal', 'discount', 'tax', 'tip', 'total', 'paid_amount',
+          'split_ways', 'payers', 'status', 'created_at', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'order_id', 'order_ids', 'table_id', 'table_label', 'guest_uid',
+          'invoice_no', 'subtotal', 'discount', 'tax', 'tip', 'total', 'paid_amount',
+          'loyalty_discount', 'loyalty_points_used', 'loyalty_points_awarded',
+          'split_ways', 'payers', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.id == billId && billId.size() <= 80 &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        data.order_id is string && data.order_id.size() <= 80 &&
+        (!('order_ids' in data) ||
+          (data.order_ids is list &&
+            data.order_ids.size() >= 1 &&
+            data.order_ids.size() <= 50 &&
+            isValidStr(data.order_ids[0], 1, 80) &&
+            isValidStr(data.order_ids[data.order_ids.size() - 1], 1, 80))) &&
+        data.table_id is string && data.table_id.size() <= 50 &&
+        data.table_label is string && data.table_label.size() <= 50 &&
+        data.guest_uid is string && data.guest_uid.size() <= 128 &&
+        data.invoice_no is string && data.invoice_no.size() <= 40 &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000 &&
+        data.discount is number && data.discount >= 0 &&
+        data.tax is number && data.tax >= 0 &&
+        data.tip is number && data.tip >= 0 &&
+        (!('loyalty_discount' in data) || (data.loyalty_discount is number && data.loyalty_discount >= 0 && data.loyalty_discount <= 1000000)) &&
+        (!('loyalty_points_used' in data) || (data.loyalty_points_used is int && data.loyalty_points_used >= 0 && data.loyalty_points_used <= 100000)) &&
+        (!('loyalty_points_awarded' in data) || (data.loyalty_points_awarded is int && data.loyalty_points_awarded >= 0 && data.loyalty_points_awarded <= 100)) &&
+        data.total is number &&
+        data.total >= 0 &&
+        math.abs(data.total - (data.subtotal + data.tax + data.tip - data.get('loyalty_discount', 0))) < 0.01 &&
+        data.paid_amount is number && data.paid_amount >= 0 &&
+        w in [1, 2, 3] &&
+        p is list &&
+        p.size() == w &&
+        isValidBillPayer(p[0], 0) &&
+        (w < 2 || isValidBillPayer(p[1], 1)) &&
+        (w < 3 || isValidBillPayer(p[2], 2)) &&
+        data.status in ['unpaid', 'partially_paid', 'paid'] &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function guestPayersMatchBillTotals(data) {
+      let w = data.split_ways;
+      let p = data.payers;
+      return (w == 1 &&
+          math.abs(p[0].share_amount - data.total) < 0.01 &&
+          math.abs(p[0].tip_share - data.tip) < 0.01 &&
+          p[0].status != 'paid') ||
+        (w == 2 &&
+          math.abs((p[0].share_amount + p[1].share_amount) - data.total) < 0.01 &&
+          math.abs((p[0].tip_share + p[1].tip_share) - data.tip) < 0.01 &&
+          p[0].status != 'paid' &&
+          p[1].status != 'paid') ||
+        (w == 3 &&
+          math.abs((p[0].share_amount + p[1].share_amount + p[2].share_amount) - data.total) < 0.01 &&
+          math.abs((p[0].tip_share + p[1].tip_share + p[2].tip_share) - data.tip) < 0.01 &&
+          p[0].status != 'paid' &&
+          p[1].status != 'paid' &&
+          p[2].status != 'paid');
+    }
+
+    function canGuestCreateBill(d) {
+      return d.guest_uid == request.auth.uid &&
+        d.status == 'unpaid' &&
+        d.paid_amount == 0 &&
+        d.tip == 0 &&
+        d.get('loyalty_discount', 0) == 0 &&
+        d.get('loyalty_points_used', 0) == 0 &&
+        d.get('loyalty_points_awarded', 0) == 0 &&
+        guestPayersMatchBillTotals(d);
+    }
+
+    function hasValidLoyaltyAfterDoc(afterDoc, prevPoints, pointsUsed) {
+      return afterDoc != null &&
+        afterDoc.data.guest_uid == request.auth.uid &&
+        afterDoc.data.points is int &&
+        afterDoc.data.points >= 0 &&
+        (prevPoints - afterDoc.data.points) >= pointsUsed;
+    }
+
+    function hasValidLoyaltyRedemptionForDoc(path, pointsUsed) {
+      let beforeDoc = get(path);
+      return beforeDoc != null &&
+        beforeDoc.data.guest_uid == request.auth.uid &&
+        beforeDoc.data.points is int &&
+        beforeDoc.data.points >= 100 &&
+        hasValidLoyaltyAfterDoc(getAfter(path), beforeDoc.data.points, pointsUsed);
+    }
+
+    function canGuestRedeemLoyaltyOnBill(prevData, nextData) {
+      let cafeId = prevData.get('cafe_id', 'brew-and-co');
+      let loyaltyDiscount = nextData.get('loyalty_discount', 0);
+      let pointsUsed = nextData.get('loyalty_points_used', 0);
+      return isSignedInNonAnonymous() &&
+        prevData.guest_uid == request.auth.uid &&
+        prevData.status == 'unpaid' &&
+        prevData.get('loyalty_discount', 0) == 0 &&
+        nextData.diff(prevData).affectedKeys().hasOnly([
+          'discount', 'loyalty_discount', 'loyalty_points_used', 'total', 'payers', 'updated_at'
+        ]) &&
+        loyaltyDiscount is int &&
+        loyaltyDiscount >= 1 &&
+        pointsUsed is int &&
+        pointsUsed == loyaltyDiscount * 2 &&
+        nextData.total >= 1 &&
+        guestPayersMatchBillTotals(nextData) &&
+        (
+          hasValidLoyaltyRedemptionForDoc(
+            /databases/$(database)/documents/loyalty_accounts/$(cafeId + '_' + request.auth.uid),
+            pointsUsed
+          ) ||
+          (cafeId == 'brew-and-co' &&
+            hasValidLoyaltyRedemptionForDoc(
+              /databases/$(database)/documents/loyalty_accounts/$(request.auth.uid),
+              pointsUsed
+            ))
+        );
+    }
+
+    function guestPartialPayerPreserved(prevPayer, nextPayer) {
+      return prevPayer.status == 'paid'
+        ? nextPayer == prevPayer
+        : (nextPayer.status in ['unpaid', 'awaiting_confirm'] &&
+           nextPayer.index == prevPayer.index &&
+           nextPayer.share_amount == prevPayer.share_amount &&
+           nextPayer.tip_share == prevPayer.tip_share);
+    }
+
+    function guestPartialBillValid(prevData, nextData) {
+      return prevData.status == 'partially_paid' &&
+        nextData.diff(prevData).affectedKeys().hasOnly(['payers', 'updated_at']) &&
+        guestPartialPayerPreserved(prevData.payers[0], nextData.payers[0]) &&
+        (prevData.split_ways < 2 || guestPartialPayerPreserved(prevData.payers[1], nextData.payers[1])) &&
+        (prevData.split_ways < 3 || guestPartialPayerPreserved(prevData.payers[2], nextData.payers[2]));
+    }
+
+    function canStaffUpdateBill(s, prev, next) {
+      return hasActiveStaffMatch(s, prev, ['owner', 'waiter', 'kitchen']) && (
+        s.role == 'owner' ||
+        (s.role == 'waiter' &&
+          next.diff(prev).affectedKeys().hasOnly([
+            'order_ids', 'subtotal', 'discount', 'tax', 'total', 'paid_amount', 'payers', 'status',
+            'table_id', 'table_label', 'loyalty_points_awarded', 'updated_at'
+          ])) ||
+        next.diff(prev).affectedKeys().hasOnly([
+          'order_ids', 'subtotal', 'discount', 'tax', 'total', 'payers', 'table_id', 'table_label', 'updated_at'
+        ])
+      );
+    }
+
+    function canGuestCreatePayment(data) {
+      let billData = getAfter(/databases/$(database)/documents/bills/$(data.bill_id)).data;
+      return data.guest_uid == request.auth.uid &&
+        data.utr_last6 == '' &&
+        billData.guest_uid == request.auth.uid &&
+        (billData.order_id == data.order_id || data.order_id in billData.get('order_ids', [])) &&
+        billData.payers[data.payer_index].share_amount == data.amount;
+    }
+
+    function isValidPayment(data, paymentId) {
+      return hasRequiredFields(data, [
+          'id', 'bill_id', 'order_id', 'order_number', 'table_id', 'table_label',
+          'guest_uid', 'payer_index', 'payer_label', 'amount', 'tip_amount',
+          'provider', 'upi_ref', 'upi_note', 'upi_url', 'status', 'utr_last6',
+          'idem_key', 'confirmed_by', 'confirmed_at', 'expires_at', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'bill_id', 'order_id', 'order_number', 'table_id', 'table_label',
+          'guest_uid', 'payer_index', 'payer_label', 'amount', 'tip_amount',
+          'provider', 'upi_ref', 'upi_note', 'upi_url', 'status', 'utr_last6',
+          'idem_key', 'confirmed_by', 'confirmed_at', 'expires_at', 'created_at'
+        ]) &&
+        data.id == paymentId && paymentId.size() <= 80 &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        data.bill_id is string && data.bill_id.size() > 0 && data.bill_id.size() <= 80 &&
+        data.order_id is string && data.order_id.size() > 0 && data.order_id.size() <= 80 &&
+        data.order_number is int && data.order_number >= 1 && data.order_number <= 10000000 &&
+        data.table_id is string && data.table_id.size() <= 50 &&
+        data.table_label is string && data.table_label.size() <= 50 &&
+        data.guest_uid is string && data.guest_uid.size() > 0 && data.guest_uid.size() <= 128 &&
+        data.payer_index is int && data.payer_index >= 0 && data.payer_index <= 2 &&
+        data.payer_label is string && data.payer_label.size() <= 60 &&
+        data.amount is number && data.amount > 0 && data.amount <= 2000000 &&
+        data.tip_amount is number && data.tip_amount >= 0 && data.tip_amount <= 500000 &&
+        data.provider in ['upi_qr', 'cash', 'paytm_pg'] &&
+        data.upi_ref is string && data.upi_ref.size() > 0 && data.upi_ref.size() <= 40 &&
+        data.upi_note is string && data.upi_note.size() <= 60 &&
+        data.upi_url is string && data.upi_url.size() <= 500 &&
+        data.upi_url.matches('^upi://pay\\?.*') &&
+        data.status in ['pending', 'awaiting_confirm', 'confirmed', 'rejected', 'expired', 'refund_noted'] &&
+        data.utr_last6 is string &&
+        data.utr_last6.matches('^\\d{0,6}$') &&
+        data.idem_key is string && data.idem_key.size() <= 120 &&
+        (data.confirmed_by == null || (data.confirmed_by is string && data.confirmed_by.size() <= 80)) &&
+        isValidOptionalDate(data.confirmed_at) &&
+        isValidDateString(data.expires_at) &&
+        isValidDateString(data.created_at);
+    }
+
+    function canStaffUpdatePayment(s, prev, next) {
+      return hasActiveStaffMatch(s, prev, ['owner', 'waiter']) &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'status', 'confirmed_by', 'confirmed_at'
+        ]) && (
+          (prev.status in ['pending', 'awaiting_confirm'] &&
+            next.status in ['confirmed', 'rejected', 'expired', 'refund_noted']) ||
+          (prev.status == 'confirmed' && next.status == 'refund_noted') ||
+          (s.role == 'owner' && next.status == prev.status)
+        );
+    }
+
+    function isValidWaiterCall(data, callId) {
+      return isValidStr(callId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'table_id', 'table_label', 'guest_uid', 'reason',
+          'status', 'created_at', 'acked_at', 'acked_by'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'table_id', 'table_label', 'guest_uid', 'reason',
+          'status', 'created_at', 'acked_at', 'acked_by'
+        ]) &&
+        data.id == callId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.table_id, 1, 50) &&
+        isValidStr(data.table_label, 1, 50) &&
+        isValidStr(data.guest_uid, 1, 128) &&
+        data.reason in ['General', 'Water', 'Napkins', 'Bill'] &&
+        data.status in ['open', 'acked', 'resolved'] &&
+        isValidDateString(data.created_at) &&
+        isValidOptionalDate(data.acked_at) &&
+        (data.acked_by == null || isValidStr(data.acked_by, 1, 80));
+    }
+
+    function isValidReview(data, reviewId) {
+      return isValidStr(reviewId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'order_id', 'order_number', 'table_label', 'guest_uid',
+          'guest_name', 'stars', 'comment', 'receipt_sent',
+          'loyalty_points_earned', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'cafe_name', 'order_id', 'order_number', 'table_label',
+          'guest_uid', 'guest_name', 'stars', 'comment', 'receipt_sent',
+          'loyalty_points_earned', 'created_at'
+        ]) &&
+        data.id == reviewId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        (!('cafe_name' in data) || isValidStr(data.cafe_name, 0, 100)) &&
+        isValidStr(data.order_id, 1, 80) &&
+        data.order_number is int && data.order_number >= 1 && data.order_number <= 10000000 &&
+        isValidStr(data.table_label, 1, 50) &&
+        isValidStr(data.guest_uid, 1, 128) &&
+        isValidStr(data.guest_name, 1, 60) &&
+        data.stars is int && data.stars >= 1 && data.stars <= 5 &&
+        isValidStr(data.comment, 0, 500) &&
+        data.receipt_sent is bool &&
+        data.loyalty_points_earned is int &&
+        data.loyalty_points_earned >= 0 &&
+        data.loyalty_points_earned <= 100 &&
+        isValidDateString(data.created_at);
+    }
+
+    function isValidReceipt(data, receiptId) {
+      return isValidStr(receiptId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'order_id', 'guest_uid', 'channel', 'recipient', 'status', 'sent_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'order_id', 'guest_uid', 'channel', 'recipient', 'status', 'sent_at'
+        ]) &&
+        data.id == receiptId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.order_id, 1, 80) &&
+        isValidStr(data.guest_uid, 1, 128) &&
+        data.channel in ['email', 'whatsapp', 'email+whatsapp'] &&
+        isValidStr(data.recipient, 1, 150) &&
+        data.status in ['sent_resend', 'digital_ready'] &&
+        isValidDateString(data.sent_at);
+    }
+
+    function isLoyaltyOwnerDoc(docId) {
+      return docId == request.auth.uid ||
+        docId.matches('^[a-zA-Z0-9-]+_' + request.auth.uid + '$');
+    }
+
+    function isValidLoyaltyAccount(data, docId) {
+      return isValidStr(docId, 1, 180) &&
+        hasRequiredFields(data, [
+          'id', 'guest_uid', 'guest_name', 'points', 'visits', 'last_order_id', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'cafe_name', 'guest_uid', 'guest_name',
+          'points', 'visits', 'last_order_id', 'updated_at'
+        ]) &&
+        data.id == docId &&
+        isValidStr(data.guest_uid, 1, 128) &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        (!('cafe_name' in data) || isValidStr(data.cafe_name, 0, 100)) &&
+        (docId == data.guest_uid || docId == data.get('cafe_id', 'brew-and-co') + '_' + data.guest_uid) &&
+        isValidStr(data.guest_name, 1, 60) &&
+        data.points is int && data.points >= 0 && data.points <= 1000000 &&
+        data.visits is int && data.visits >= 0 && data.visits <= 10000 &&
+        (data.last_order_id == null || isValidStr(data.last_order_id, 1, 80)) &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidQuizPlayerEntry(keys, vals, idx) {
+      return keys.size() <= idx || (
+        isValidStr(keys[idx], 1, 30) &&
+        vals[idx] is map &&
+        hasExactFields(vals[idx], ['name', 'score', 'last_answered_round']) &&
+        isValidStr(vals[idx].name, 1, 30) &&
+        vals[idx].score is int && vals[idx].score >= 0 && vals[idx].score <= 10000 &&
+        vals[idx].last_answered_round is int &&
+        vals[idx].last_answered_round >= 0 && vals[idx].last_answered_round <= 10000
+      );
+    }
+
+    function isValidQuizSession(data, tableId) {
+      let keys = ('players' in data && data.players is map) ? data.players.keys() : [];
+      let vals = ('players' in data && data.players is map) ? data.players.values() : [];
+      return isValidStr(tableId, 1, 50) &&
+        hasExactFields(data, ['id', 'table_id', 'round', 'question_index', 'players', 'updated_at']) &&
+        data.id == tableId &&
+        data.table_id == tableId &&
+        data.round is int && data.round >= 1 && data.round <= 10000 &&
+        data.question_index is int && data.question_index >= 0 && data.question_index <= 100 &&
+        data.players is map && data.players.size() >= 1 && data.players.size() <= 10 &&
+        isValidQuizPlayerEntry(keys, vals, 0) &&
+        isValidQuizPlayerEntry(keys, vals, 1) &&
+        isValidQuizPlayerEntry(keys, vals, 2) &&
+        isValidQuizPlayerEntry(keys, vals, 3) &&
+        isValidQuizPlayerEntry(keys, vals, 4) &&
+        (data.players.size() <= 5 || (
+          isValidQuizPlayerEntry(keys, vals, 5) &&
+          isValidQuizPlayerEntry(keys, vals, 6) &&
+          isValidQuizPlayerEntry(keys, vals, 7) &&
+          isValidQuizPlayerEntry(keys, vals, 8) &&
+          isValidQuizPlayerEntry(keys, vals, 9)
+        )) &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidAuditMetaEntry(keys, vals, idx) {
+      return keys.size() <= idx || (
+        isValidStr(keys[idx], 1, 40) &&
+        (vals[idx] == null || vals[idx] is bool || vals[idx] is number || isValidStr(vals[idx], 0, 300))
+      );
+    }
+
+    function isValidAuditMetaGroup(keys, vals, start) {
+      return isValidAuditMetaEntry(keys, vals, start) &&
+        isValidAuditMetaEntry(keys, vals, start + 1) &&
+        isValidAuditMetaEntry(keys, vals, start + 2) &&
+        isValidAuditMetaEntry(keys, vals, start + 3) &&
+        isValidAuditMetaEntry(keys, vals, start + 4);
+    }
+
+    function isValidAuditLog(data, logId) {
+      let keys = ('meta' in data && data.meta is map) ? data.meta.keys() : [];
+      let vals = ('meta' in data && data.meta is map) ? data.meta.values() : [];
+      return isValidStr(logId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'actor_uid', 'actor_name', 'actor_role', 'action',
+          'entity', 'entity_id', 'meta', 'at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'actor_uid', 'actor_name', 'actor_role', 'action',
+          'entity', 'entity_id', 'meta', 'at'
+        ]) &&
+        data.id == logId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        data.actor_uid == request.auth.uid &&
+        isValidStr(data.actor_name, 1, 80) &&
+        data.actor_role in ['owner', 'waiter', 'kitchen'] &&
+        isValidStr(data.action, 1, 80) &&
+        isValidStr(data.entity, 1, 50) &&
+        isValidStr(data.entity_id, 1, 80) &&
+        data.meta is map && data.meta.size() <= 15 &&
+        (data.meta.size() == 0 || isValidAuditMetaGroup(keys, vals, 0)) &&
+        (data.meta.size() <= 5 || isValidAuditMetaGroup(keys, vals, 5)) &&
+        (data.meta.size() <= 10 || isValidAuditMetaGroup(keys, vals, 10)) &&
+        isValidDateString(data.at);
+    }
+
+    function isValidReconciliation(data, reportId) {
+      return isValidStr(reportId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'date', 'uploaded_by', 'total_paytm_rows', 'matched_count',
+          'paid_in_software_not_paytm', 'paid_in_paytm_not_software', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'date', 'uploaded_by', 'total_paytm_rows', 'matched_count',
+          'paid_in_software_not_paytm', 'paid_in_paytm_not_software', 'created_at'
+        ]) &&
+        data.id == reportId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidStr(data.date, 8, 30) &&
+        isValidStr(data.uploaded_by, 1, 80) &&
+        data.total_paytm_rows is int && data.total_paytm_rows >= 0 && data.total_paytm_rows <= 100000 &&
+        data.matched_count is int && data.matched_count >= 0 && data.matched_count <= 100000 &&
+        data.paid_in_software_not_paytm is list &&
+        data.paid_in_software_not_paytm.size() <= 500 &&
+        (data.paid_in_software_not_paytm.size() == 0 || (
+          data.paid_in_software_not_paytm[0] is map &&
+          hasExactFields(data.paid_in_software_not_paytm[0], ['payment_id', 'upi_ref', 'amount', 'table_label'])
+        )) &&
+        data.paid_in_paytm_not_software is list &&
+        data.paid_in_paytm_not_software.size() <= 500 &&
+        (data.paid_in_paytm_not_software.size() == 0 || (
+          data.paid_in_paytm_not_software[0] is map &&
+          hasExactFields(data.paid_in_paytm_not_software[0], ['tx_id', 'upi_ref', 'amount'])
+        )) &&
+        isValidDateString(data.created_at);
+    }
+
+    function isValidCustomerBase(data) {
+      return isValidStr(data.name, 1, 80) &&
+        data.email is string && data.email.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 24 &&
+        data.photo_url is string && data.photo_url.size() <= 500 &&
+        data.visits is int && data.visits >= 0 &&
+        data.total_orders is int && data.total_orders >= 0 &&
+        data.total_spent is number && data.total_spent >= 0 &&
+        data.loyalty_points is int && data.loyalty_points >= 0 && data.loyalty_points <= 1000000 &&
+        data.favorite_items is list && data.favorite_items.size() <= 10 &&
+        (data.favorite_items.size() == 0 || isValidStrListGroup5(data.favorite_items, 0, 1, 120)) &&
+        (data.favorite_items.size() <= 5 || isValidStrListGroup5(data.favorite_items, 5, 1, 120)) &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.tags is list && data.tags.size() <= 8 &&
+        (data.tags.size() == 0 || isValidStrListGroup5(data.tags, 0, 1, 50)) &&
+        (data.tags.size() <= 5 || (
+          isValidStrListElem(data.tags, 5, 1, 50) &&
+          isValidStrListElem(data.tags, 6, 1, 50) &&
+          isValidStrListElem(data.tags, 7, 1, 50)
+        )) &&
+        (data.last_order_at == null || (data.last_order_at is string && data.last_order_at.size() <= 40)) &&
+        isValidDateString(data.created_at) &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidCustomer(data, uid) {
+      return isValidStr(uid, 1, 128) &&
+        hasRequiredFields(data, [
+          'id', 'uid', 'name', 'email', 'phone', 'photo_url',
+          'visits', 'total_orders', 'total_spent', 'loyalty_points',
+          'favorite_items', 'notes', 'tags', 'last_order_at',
+          'created_at', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'uid', 'cafe_id', 'name', 'email', 'phone', 'photo_url',
+          'visits', 'total_orders', 'total_spent', 'loyalty_points',
+          'favorite_items', 'notes', 'tags', 'last_order_at',
+          'created_at', 'updated_at'
+        ]) &&
+        data.id == uid &&
+        data.uid == uid &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        isValidCustomerBase(data);
+    }
+
+    function isValidCafeCustomer(data, docId) {
+      return isValidStr(docId, 3, 180) &&
+        hasRequiredFields(data, [
+          'id', 'uid', 'cafe_id', 'name', 'email', 'phone', 'photo_url',
+          'visits', 'total_orders', 'total_spent', 'loyalty_points',
+          'favorite_items', 'notes', 'tags', 'last_order_at',
+          'created_at', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'uid', 'cafe_id', 'cafe_name', 'name', 'email', 'phone', 'photo_url',
+          'visits', 'total_orders', 'total_spent', 'loyalty_points',
+          'favorite_items', 'notes', 'tags', 'last_order_at',
+          'created_at', 'updated_at'
+        ]) &&
+        data.id == docId &&
+        isValidStr(data.uid, 1, 128) &&
+        isValidStr(data.cafe_id, 1, 50) &&
+        docId == data.cafe_id + '_' + data.uid &&
+        (!('cafe_name' in data) || isValidStr(data.cafe_name, 0, 100)) &&
+        isValidCustomerBase(data);
+    }
+
+    function isValidCustomerOffer(data, offerId) {
+      return isValidStr(offerId, 1, 80) &&
+        hasRequiredFields(data, [
+          'id', 'customer_uid', 'customer_name', 'customer_phone',
+          'code', 'discount_label', 'message', 'sent_by', 'created_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'cafe_name', 'customer_uid', 'customer_name',
+          'customer_phone', 'code', 'discount_label', 'message', 'sent_by', 'created_at'
+        ]) &&
+        data.id == offerId &&
+        (!('cafe_id' in data) || isValidStr(data.cafe_id, 1, 50)) &&
+        (!('cafe_name' in data) || isValidStr(data.cafe_name, 0, 100)) &&
+        isValidStr(data.customer_uid, 1, 128) &&
+        isValidStr(data.customer_name, 1, 80) &&
+        data.customer_phone is string && data.customer_phone.size() <= 24 &&
+        isValidStr(data.code, 2, 32) &&
+        isValidStr(data.discount_label, 1, 60) &&
+        isValidStr(data.message, 1, 600) &&
+        isValidStr(data.sent_by, 1, 80) &&
+        isValidDateString(data.created_at);
+    }
+
+    function isValidCafeSecurity(data, cafeId) {
+      return isValidStr(cafeId, 1, 50) &&
+        hasRequiredFields(data, [
+          'id', 'cafe_id', 'anti_fake_order_enabled', 'pin_version', 'geo_radius_m', 'updated_at'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'cafe_id', 'anti_fake_order_enabled', 'dine_in_pin',
+          'pin_version', 'geo_mode', 'cafe_lat', 'cafe_lng', 'geo_radius_m', 'updated_at'
+        ]) &&
+        data.id == cafeId &&
+        data.cafe_id == cafeId &&
+        data.anti_fake_order_enabled is bool &&
+        (!('dine_in_pin' in data) || data.dine_in_pin == null || isValidStr(data.dine_in_pin, 0, 20)) &&
+        data.pin_version is int && data.pin_version >= 1 && data.pin_version <= 1000000 &&
+        (!('geo_mode' in data) || data.geo_mode in ['gps_or_pin', 'strict_gps']) &&
+        (!('cafe_lat' in data) || data.cafe_lat == null || (data.cafe_lat is number && data.cafe_lat >= -90 && data.cafe_lat <= 90)) &&
+        (!('cafe_lng' in data) || data.cafe_lng == null || (data.cafe_lng is number && data.cafe_lng >= -180 && data.cafe_lng <= 180)) &&
+        data.geo_radius_m is number && data.geo_radius_m >= 10 && data.geo_radius_m <= 5000 &&
+        isValidDateString(data.updated_at);
+    }
+
+    function isValidTableCheckin(data, docId) {
+      return isValidStr(docId, 1, 240) &&
+        hasExactFields(data, [
+          'id', 'cafe_id', 'table_id', 'guest_uid', 'method',
+          'pin_version', 'expires_at', 'created_at'
+        ]) &&
+        data.id == docId &&
+        isValidStr(data.cafe_id, 1, 50) &&
+        isValidStr(data.table_id, 1, 50) &&
+        isValidStr(data.guest_uid, 1, 128) &&
+        data.method in ['gps', 'pin'] &&
+        data.pin_version is int && data.pin_version >= 1 && data.pin_version <= 1000000 &&
+        isValidDateString(data.expires_at) &&
+        isValidDateString(data.created_at);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. One-time Legacy Default-Cafe Bootstrap Lock
+    match /system/{docId} {
+      allow get: if isAuthenticated() && docId == 'init';
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        systemNotInitialized() &&
+        isValidSystemInit(request.resource.data, docId) &&
+        request.resource.data.owner_uid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.role == 'owner' &&
+        getAfter(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.is_active == true;
+      allow update, delete: if false;
+    }
+
+    // 1b. Platform Billing & Plans Config (Founder UPI VPA & plan pricing)
+    match /platform_config/{docId} {
+      allow get: if docId == 'billing';
+      allow list: if isPlatformAdmin();
+      allow create, update: if isPlatformAdmin() &&
+        docId == 'billing' &&
+        isValidPlatformBillingConfig(request.resource.data, docId);
+      allow delete: if false;
+    }
+
+    // 1c. Subscription Onboarding Requests (Zero-cost UPI UTR verification queue)
+    match /subscription_requests/{reqId} {
+      allow get: if isPlatformAdmin() ||
+        (isSignedInNonAnonymous() && (resource == null || resource.data.owner_uid == request.auth.uid));
+      allow list: if isPlatformAdmin() ||
+        (isSignedInNonAnonymous() && resource.data.owner_uid == request.auth.uid);
+      allow create: if isSignedInNonAnonymous() &&
+        isValidSubscriptionRequest(request.resource.data, reqId) &&
+        request.resource.data.owner_uid == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.reviewed_at == null &&
+        request.resource.data.reviewed_by == null;
+      allow update: if isPlatformAdmin() &&
+        isValidSubscriptionRequest(request.resource.data, reqId) &&
+        areImmutableFieldsUnchanged(['id', 'cafe_id', 'owner_uid', 'pin_hash', 'created_at']) &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status in ['approved', 'rejected'];
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 2. Staff Accounts (CONTAINS PII: email & pin_hash — strict tenant owner/self read)
+    match /staff_users/{staffUid} {
+      allow get: if isPlatformAdmin() ||
+        isOwner(staffUid) ||
+        (isActiveOwner() && (resource == null || docCafeMatches(resource.data)));
+      allow list: if isPlatformAdmin() ||
+        (isActiveOwner() && docCafeMatches(resource.data));
+      allow create: if isValidStaffUser(request.resource.data, staffUid) && (
+        isPlatformAdmin() ||
+        (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+        (
+          isOwner(staffUid) &&
+          systemNotInitialized() &&
+          request.resource.data.get('cafe_id', 'brew-and-co') == 'brew-and-co' &&
+          getAfter(/databases/$(database)/documents/system/init).data.owner_uid == request.auth.uid &&
+          request.resource.data.role == 'owner' &&
+          request.resource.data.is_active == true
+        ) ||
+        canClaimStaffInvite(request.resource.data, staffUid)
+      );
+      allow update: if isValidStaffUser(request.resource.data, staffUid) && (
+        (isPlatformAdmin() &&
+          areImmutableFieldsUnchanged(['id', 'uid', 'email', 'created_at'])) ||
+        (isActiveOwner() &&
+          docCafeMatches(resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'uid', 'cafe_id', 'email', 'created_at']) &&
+          (staffUid != request.auth.uid || (request.resource.data.role == 'owner' && request.resource.data.is_active == true))) ||
+        (isOwner(staffUid) &&
+          isActiveStaff() &&
+          areImmutableFieldsUnchanged(['id', 'uid', 'cafe_id', 'email', 'role', 'is_active', 'created_at']))
+      );
+      allow delete: if false;
+    }
+
+    // 2b. Staff Invites (Owner-issued Google Sign-In invites; CONTAINS pin_hash)
+    match /staff_invites/{emailId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveOwner() && (resource == null || docCafeMatches(resource.data))) ||
+        hasMatchingTokenEmail(emailId);
+      allow list: if isPlatformAdmin() ||
+        (isActiveOwner() && docCafeMatches(resource.data));
+      allow create: if isValidStaffInvite(request.resource.data, emailId) && (
+        isPlatformAdmin() ||
+        (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId())
+      );
+      allow update: if isValidStaffInvite(request.resource.data, emailId) && (
+        isPlatformAdmin() ||
+        (isActiveOwner() &&
+          docCafeMatches(resource.data) &&
+          request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId())
+      );
+      allow delete: if isPlatformAdmin() ||
+        (isActiveOwner() && docCafeMatches(resource.data)) ||
+        hasMatchingTokenEmail(emailId);
+    }
+
+    // 3. Cafe Config (Tenant registry & branding; subscription fields locked to Platform Admin)
+    match /cafes/{cafeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidCafe(request.resource.data, cafeId) && (
+          isPlatformAdmin() ||
+          (systemNotInitialized() && cafeId == 'brew-and-co') ||
+          (isOwnerOfCafe(cafeId) && cafeId == 'brew-and-co')
+        );
+      allow update: if isValidCafe(request.resource.data, cafeId) &&
+        areImmutableFieldsUnchanged(['id']) && (
+          isPlatformAdmin() ||
+          (isOwnerOfCafe(cafeId) &&
+            areImmutableFieldsUnchanged([
+              'id', 'owner_uid', 'subscription_plan', 'subscription_status',
+              'subscription_expires_at', 'created_at'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    // 4. Tables (Scoped to cafe_id for staff/owner mutations)
+    match /tables/{tableId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidTable(request.resource.data, tableId) && (
+          isPlatformAdmin() ||
+          (systemNotInitialized() &&
+            tableId in ['t1', 't2', 't3', 't4', 't5', 't6', 'counter'] &&
+            request.resource.data.cafe_id == 'brew-and-co') ||
+          (isActiveOwner() && request.resource.data.cafe_id == staffCafeId())
+        );
+      allow update: if isAuthenticated() && (
+        isPlatformAdmin() ||
+        (staffExists() && canStaffUpdateTable(staffDoc().data, resource.data, request.resource.data, tableId)) ||
+        canGuestUpdateTable(request.resource.data, resource.data)
+      );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 4b. Public Table Snapshots (non-PII table + cafe metadata by QR token; no list)
+    match /public_tables/{qrToken} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAuthenticated() &&
+        isValidPublicTable(request.resource.data, qrToken) && (
+          isPlatformAdmin() ||
+          systemNotInitialized() ||
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId())
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 5. Menu Categories (public read for pre-login QR/home menu browsing)
+    match /menu_categories/{catId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        isValidMenuCategory(request.resource.data, catId) && (
+          isPlatformAdmin() ||
+          (systemNotInitialized() && catId in ['coffee', 'cold', 'bites', 'bakery']) ||
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId())
+        );
+      allow update: if isValidMenuCategory(request.resource.data, catId) &&
+        areImmutableFieldsUnchanged(['id']) &&
+        cafeIdImmutableIfSet() && (
+          isPlatformAdmin() ||
+          (isActiveOwner() && docCafeMatches(resource.data))
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 6. Menu Items (public read for pre-login QR/home menu browsing)
+    match /menu_items/{itemId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        isValidMenuItem(request.resource.data, itemId) && (
+          isPlatformAdmin() ||
+          (systemNotInitialized() && itemId in [
+            'cappuccino', 'cold-coffee', 'paneer-sandwich', 'choco-brownie',
+            'matcha-latte', 'flat-white', 'mango-shake', 'arrabbiata-pasta',
+            'butter-croissant', 'hazelnut-cookie'
+          ]) ||
+          (isActiveOwner() &&
+            request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+            isValidItemOptions(request.resource.data.options))
+        );
+      allow update: if isValidMenuItem(request.resource.data, itemId) &&
+        areImmutableFieldsUnchanged(['id']) && (
+          (isPlatformAdmin() && isValidItemOptions(request.resource.data.options)) ||
+          (isActiveOwner() &&
+            docCafeMatches(resource.data) &&
+            request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+            isValidItemOptions(request.resource.data.options)) ||
+          (isActiveStaff() &&
+            docCafeMatches(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_available']))
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 7. Order Number Counters (per-cafe 'orders_{cafeId}' or legacy 'orders')
+    match /counters/{counterId} {
+      allow read: if isAuthenticated() && isOrderCounterId(counterId);
+      allow create: if isAuthenticated() &&
+        isOrderCounterId(counterId) &&
+        isValidOrderCounter(request.resource.data) && (
+          isPlatformAdmin() ||
+          (systemNotInitialized() && request.resource.data.last_number in [0, 215]) ||
+          (isActiveOwner() && (counterId == 'orders' || counterId == 'orders_' + staffCafeId())) ||
+          request.resource.data.last_number == 1
+        );
+      allow update: if isAuthenticated() &&
+        isOrderCounterId(counterId) &&
+        isValidOrderCounter(request.resource.data) &&
+        request.resource.data.last_number == resource.data.last_number + 1;
+      allow delete: if false;
+    }
+
+    // 8. Idempotency Keys (create-once, no list)
+    match /idempotency_keys/{key} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        key.size() >= 3 &&
+        key.size() <= 140 &&
+        isValidIdempotencyKey(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // 9. Orders (Scoped to cafe_id for staff; guest_uid for customers)
+    match /orders/{orderId} {
+      allow read: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidOrder(request.resource.data, orderId) &&
+        request.resource.data.subtotal > 0 && (
+          canGuestCreateOrder(request.resource.data) ||
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+          (isActiveWaiterOrOwner() &&
+            request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+            request.resource.data.guest_uid == request.auth.uid &&
+            request.resource.data.status in ['placed', 'confirmed'])
+        );
+      allow update: if staffExists() &&
+        canStaffUpdateOrder(staffDoc().data, resource.data, request.resource.data, orderId);
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 10. Bills (Scoped to cafe_id for staff; guest_uid for customers)
+    match /bills/{billId} {
+      allow read: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidBill(request.resource.data, billId) &&
+        request.resource.data.total > 0 && (
+          canGuestCreateBill(request.resource.data) ||
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId())
+        );
+      allow update: if isValidBill(request.resource.data, billId) &&
+        areImmutableFieldsUnchanged([
+          'id', 'order_id', 'guest_uid', 'invoice_no', 'created_at'
+        ]) &&
+        cafeIdImmutableIfSet() && (
+          (staffExists() && canStaffUpdateBill(staffDoc().data, resource.data, request.resource.data)) ||
+          (isAuthenticated() &&
+            resource.data.guest_uid == request.auth.uid && (
+              (resource.data.status == 'unpaid' &&
+                resource.data.paid_amount == 0 &&
+                guestPayersMatchBillTotals(request.resource.data) && (
+                  request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                    'tip', 'total', 'split_ways', 'payers', 'updated_at'
+                  ]) ||
+                  (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                    'order_ids', 'subtotal', 'discount', 'tax', 'total', 'payers', 'updated_at'
+                  ]) &&
+                    request.resource.data.subtotal >= resource.data.subtotal &&
+                    request.resource.data.tax >= resource.data.tax)
+                )) ||
+              guestPartialBillValid(resource.data, request.resource.data) ||
+              canGuestRedeemLoyaltyOnBill(resource.data, request.resource.data)
+            ))
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 11. Payments (Scoped to cafe_id for staff; guest_uid for customers)
+    match /payments/{paymentId} {
+      allow read: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidPayment(request.resource.data, paymentId) &&
+        request.resource.data.status in ['pending', 'awaiting_confirm'] &&
+        request.resource.data.confirmed_by == null &&
+        request.resource.data.confirmed_at == null && (
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+          canGuestCreatePayment(request.resource.data)
+        );
+      allow update: if isValidPayment(request.resource.data, paymentId) &&
+        areImmutableFieldsUnchanged([
+          'id', 'bill_id', 'order_id', 'order_number', 'table_id', 'table_label',
+          'guest_uid', 'payer_index', 'payer_label', 'amount', 'tip_amount',
+          'provider', 'upi_ref', 'upi_note', 'upi_url', 'idem_key',
+          'expires_at', 'created_at'
+        ]) &&
+        cafeIdImmutableIfSet() && (
+          (staffExists() && canStaffUpdatePayment(staffDoc().data, resource.data, request.resource.data)) ||
+          (isAuthenticated() &&
+            resource.data.guest_uid == request.auth.uid &&
+            resource.data.status in ['pending', 'awaiting_confirm'] &&
+            request.resource.data.status == 'awaiting_confirm' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['utr_last6', 'status'])) ||
+          (isAuthenticated() &&
+            resource.data.guest_uid == request.auth.uid &&
+            resource.data.status in ['pending', 'awaiting_confirm'] &&
+            request.resource.data.status == 'expired' &&
+            request.resource.data.confirmed_by == null &&
+            request.resource.data.confirmed_at == null &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 12. Waiter Calls (Scoped to cafe_id for staff; guest_uid for customers)
+    match /waiter_calls/{callId} {
+      allow read: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidWaiterCall(request.resource.data, callId) &&
+        request.resource.data.guest_uid == request.auth.uid &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.acked_at == null &&
+        request.resource.data.acked_by == null &&
+        exists(/databases/$(database)/documents/tables/$(request.resource.data.table_id));
+      allow update: if isActiveWaiterOrOwner() &&
+        docCafeMatches(resource.data) &&
+        isValidWaiterCall(request.resource.data, callId) &&
+        areImmutableFieldsUnchanged([
+          'id', 'table_id', 'table_label', 'guest_uid', 'reason', 'created_at'
+        ]) &&
+        cafeIdImmutableIfSet() && (
+          (resource.data.status == 'open' && request.resource.data.status in ['acked', 'resolved']) ||
+          (resource.data.status == 'acked' && request.resource.data.status in ['acked', 'resolved'])
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 13. Reviews (NO PII stored; scoped to cafe_id for staff)
+    match /reviews/{reviewId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveStaff() && (resource == null || docCafeMatches(resource.data))) || (
+        isAuthenticated() && (
+          (resource != null && resource.data.guest_uid == request.auth.uid) ||
+          (resource == null &&
+            reviewId.matches('^rev_[a-zA-Z0-9_-]+$') &&
+            exists(/databases/$(database)/documents/orders/$(reviewId.replace('^rev_', ''))) &&
+            get(/databases/$(database)/documents/orders/$(reviewId.replace('^rev_', ''))).data.guest_uid == request.auth.uid)
+        )
+      );
+      allow list: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidReview(request.resource.data, reviewId) && (
+          (isActiveOwner() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+          (reviewId == 'rev_' + request.resource.data.order_id &&
+            request.resource.data.guest_uid == request.auth.uid &&
+            request.resource.data.loyalty_points_earned == 10 &&
+            exists(/databases/$(database)/documents/orders/$(request.resource.data.order_id)) &&
+            get(/databases/$(database)/documents/orders/$(request.resource.data.order_id)).data.guest_uid == request.auth.uid)
+        );
+      allow update: if isValidReview(request.resource.data, reviewId) &&
+        areImmutableFieldsUnchanged([
+          'id', 'order_id', 'order_number', 'table_label', 'guest_uid',
+          'loyalty_points_earned', 'created_at'
+        ]) &&
+        cafeIdImmutableIfSet() && (
+          (isActiveOwner() && docCafeMatches(resource.data)) ||
+          (isAuthenticated() && resource.data.guest_uid == request.auth.uid)
+        );
+      allow delete: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+    }
+
+    // 14. Receipts (CONTAINS PII: email/WhatsApp recipient; scoped to cafe_id for staff)
+    match /receipts/{receiptId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveStaff() && (resource == null || docCafeMatches(resource.data))) ||
+        (isAuthenticated() && resource != null && resource.data.guest_uid == request.auth.uid);
+      allow list: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidReceipt(request.resource.data, receiptId) && (
+          (isActiveStaff() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+          (receiptId == 'rcpt_' + request.resource.data.order_id &&
+            request.resource.data.guest_uid == request.auth.uid &&
+            exists(/databases/$(database)/documents/orders/$(request.resource.data.order_id)) &&
+            get(/databases/$(database)/documents/orders/$(request.resource.data.order_id)).data.guest_uid == request.auth.uid)
+        );
+      allow update: if isAuthenticated() &&
+        isValidReceipt(request.resource.data, receiptId) &&
+        areImmutableFieldsUnchanged(['id', 'order_id', 'guest_uid']) &&
+        cafeIdImmutableIfSet() &&
+        ((isActiveStaff() && docCafeMatches(resource.data)) || resource.data.guest_uid == request.auth.uid);
+      allow delete: if false;
+    }
+
+    // 15. Loyalty Accounts (supports '{cafeId}_{uid}' and legacy '{uid}')
+    match /loyalty_accounts/{docId} {
+      allow get: if isPlatformAdmin() ||
+        (isSignedInNonAnonymous() && (
+          docId == request.auth.uid ||
+          docId.matches('^[a-zA-Z0-9-]+_' + request.auth.uid + '$') ||
+          (resource != null && resource.data.guest_uid == request.auth.uid)
+        )) ||
+        (isActiveStaff() && (resource == null || docCafeMatches(resource.data)));
+      allow list: if isPlatformAdmin() ||
+        (isSignedInNonAnonymous() && resource.data.guest_uid == request.auth.uid) ||
+        (isActiveStaff() && docCafeMatches(resource.data));
+      allow create: if isValidLoyaltyAccount(request.resource.data, docId) && (
+        isPlatformAdmin() ||
+        (isActiveStaff() && request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId()) ||
+        (isSignedInNonAnonymous() &&
+          isLoyaltyOwnerDoc(docId) &&
+          request.resource.data.guest_uid == request.auth.uid &&
+          request.resource.data.last_order_id is string &&
+          request.resource.data.points == 10 &&
+          request.resource.data.visits == 1 &&
+          getAfter(/databases/$(database)/documents/reviews/$('rev_' + request.resource.data.last_order_id)).data.guest_uid == request.auth.uid)
+      );
+      allow update: if isValidLoyaltyAccount(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'guest_uid']) &&
+        cafeIdImmutableIfSet() && (
+          isPlatformAdmin() ||
+          (isActiveStaff() && docCafeMatches(resource.data)) ||
+          (isSignedInNonAnonymous() &&
+            isLoyaltyOwnerDoc(docId) &&
+            resource.data.guest_uid == request.auth.uid && (
+              // Guest redemption branch (strictly decreases points by even >= 2, requires pre-balance >= 100)
+              (areImmutableFieldsUnchanged(['id', 'guest_uid', 'visits']) &&
+                resource.data.points >= 100 &&
+                request.resource.data.points >= 0 &&
+                request.resource.data.points < resource.data.points &&
+                (resource.data.points - request.resource.data.points) >= 2 &&
+                (resource.data.points - request.resource.data.points) % 2 == 0) ||
+              // Guest review +10 branch
+              (request.resource.data.last_order_id is string &&
+                request.resource.data.points >= resource.data.points &&
+                getAfter(/databases/$(database)/documents/reviews/$('rev_' + request.resource.data.last_order_id)) != null &&
+                getAfter(/databases/$(database)/documents/reviews/$('rev_' + request.resource.data.last_order_id)).data.guest_uid == request.auth.uid &&
+                (
+                  (!exists(/databases/$(database)/documents/reviews/$('rev_' + request.resource.data.last_order_id)) &&
+                    request.resource.data.points == resource.data.points + 10 &&
+                    request.resource.data.visits == resource.data.visits + 1) ||
+                  (exists(/databases/$(database)/documents/reviews/$('rev_' + request.resource.data.last_order_id)) &&
+                    request.resource.data.points == resource.data.points &&
+                    request.resource.data.visits == resource.data.visits)
+                ))
+            ))
+        );
+      allow delete: if false;
+    }
+
+    // 16. Table Coffee Quiz Sessions
+    match /quiz_sessions/{tableId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        exists(/databases/$(database)/documents/tables/$(tableId)) &&
+        isValidQuizSession(request.resource.data, tableId);
+      allow update: if isAuthenticated() &&
+        isValidQuizSession(request.resource.data, tableId) &&
+        areImmutableFieldsUnchanged(['id', 'table_id']);
+      allow delete: if false;
+    }
+
+    // 17. Audit Log (append-only for active staff, scoped by cafe_id)
+    match /audit_log/{logId} {
+      allow read: if isPlatformAdmin() || (isActiveStaff() && docCafeMatches(resource.data));
+      allow create: if isActiveStaff() &&
+        request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+        isValidAuditLog(request.resource.data, logId);
+      allow update, delete: if false;
+    }
+
+    // 18. Daily Paytm Reconciliations (append-only for active owner, scoped by cafe_id)
+    match /reconciliations/{reportId} {
+      allow read: if isPlatformAdmin() || (isActiveOwner() && docCafeMatches(resource.data));
+      allow create: if isActiveOwner() &&
+        request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+        isValidReconciliation(request.resource.data, reportId);
+      allow update, delete: if false;
+    }
+
+    // 19. Legacy Global Customer Profiles (CONTAINS PII — self or legacy 'brew-and-co' staff/owner)
+    match /customers/{uid} {
+      allow get: if isPlatformAdmin() ||
+        isOwner(uid) ||
+        (isActiveStaff() && staffCafeId() == 'brew-and-co');
+      allow list: if isPlatformAdmin() ||
+        (isActiveStaff() && staffCafeId() == 'brew-and-co');
+      allow create: if isValidCustomer(request.resource.data, uid) && (
+        isPlatformAdmin() ||
+        (isOwner(uid) &&
+          request.resource.data.visits <= 1 &&
+          request.resource.data.total_orders <= 1) ||
+        (isActiveOwner() && staffCafeId() == 'brew-and-co')
+      );
+      allow update: if isValidCustomer(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['id', 'uid', 'created_at']) && (
+          isPlatformAdmin() ||
+          (isOwner(uid) &&
+            areImmutableFieldsUnchanged(['notes', 'tags']) &&
+            request.resource.data.visits >= resource.data.visits &&
+            request.resource.data.visits <= resource.data.visits + 1 &&
+            request.resource.data.total_orders >= resource.data.total_orders &&
+            request.resource.data.total_orders <= resource.data.total_orders + 1) ||
+          (isActiveOwner() && staffCafeId() == 'brew-and-co')
+        );
+      allow delete: if false;
+    }
+
+    // 19b. Per-Cafe Isolated Customer CRM (docId format '{cafeId}_{uid}'; CONTAINS PII)
+    match /cafe_customers/{docId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveStaff() && (resource == null || docCafeMatches(resource.data))) ||
+        (isSignedInNonAnonymous() && (
+          (resource != null && resource.data.uid == request.auth.uid) ||
+          (resource == null && docId.matches('^[a-zA-Z0-9-]+_' + request.auth.uid + '$'))
+        ));
+      allow list: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isSignedInNonAnonymous() && resource.data.uid == request.auth.uid);
+      allow create: if isValidCafeCustomer(request.resource.data, docId) && (
+        isPlatformAdmin() ||
+        (isSignedInNonAnonymous() &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.visits <= 1 &&
+          request.resource.data.total_orders <= 1) ||
+        (isActiveOwner() && request.resource.data.cafe_id == staffCafeId())
+      );
+      allow update: if isValidCafeCustomer(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'uid', 'cafe_id', 'created_at']) && (
+          isPlatformAdmin() ||
+          (isSignedInNonAnonymous() &&
+            resource.data.uid == request.auth.uid &&
+            areImmutableFieldsUnchanged(['notes', 'tags']) &&
+            request.resource.data.visits >= resource.data.visits &&
+            request.resource.data.visits <= resource.data.visits + 1 &&
+            request.resource.data.total_orders >= resource.data.total_orders &&
+            request.resource.data.total_orders <= resource.data.total_orders + 1) ||
+          (isActiveOwner() && docCafeMatches(resource.data)) ||
+          (isActiveStaff() &&
+            docCafeMatches(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'tags', 'phone', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // 20. Customer WhatsApp Discount Offers (append-only for cafe owner; readable by cafe owner or matching customer)
+    match /customer_offers/{offerId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveOwner() && (resource == null || docCafeMatches(resource.data))) ||
+        (isAuthenticated() && resource != null && resource.data.customer_uid == request.auth.uid);
+      allow list: if isPlatformAdmin() ||
+        (isActiveOwner() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.customer_uid == request.auth.uid);
+      allow create: if isActiveOwner() &&
+        request.resource.data.get('cafe_id', 'brew-and-co') == staffCafeId() &&
+        isValidCustomerOffer(request.resource.data, offerId);
+      allow update, delete: if false;
+    }
+
+    // 21. Cafe Security & GPS Geo-Fence Config
+    match /cafe_security/{cafeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidCafeSecurity(request.resource.data, cafeId);
+      allow update: if isValidCafeSecurity(request.resource.data, cafeId) &&
+        areImmutableFieldsUnchanged(['id', 'cafe_id']) &&
+        (isPlatformAdmin() || (isActiveOwner() && cafeId == staffCafeId()));
+      allow delete: if false;
+    }
+
+    // 22. Table Check-ins (GPS Geo-Fence / PIN verified dining presence)
+    match /table_checkins/{docId} {
+      allow get: if isPlatformAdmin() ||
+        (isActiveStaff() && (resource == null || docCafeMatches(resource.data))) ||
+        (isAuthenticated() && (
+          (resource != null && resource.data.guest_uid == request.auth.uid) ||
+          (resource == null && docId.matches('^.+_' + request.auth.uid + '$'))
+        ));
+      allow list: if isPlatformAdmin() ||
+        (isActiveStaff() && docCafeMatches(resource.data)) ||
+        (isAuthenticated() && resource.data.guest_uid == request.auth.uid);
+      allow create: if isSignedInNonAnonymous() &&
+        request.resource.data.guest_uid == request.auth.uid &&
+        isValidTableCheckin(request.resource.data, docId);
+      allow update: if isValidTableCheckin(request.resource.data, docId) && (
+        isPlatformAdmin() ||
+        (isSignedInNonAnonymous() &&
+          resource.data.guest_uid == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'cafe_id', 'table_id', 'guest_uid', 'created_at'])) ||
+        (isActiveStaff() &&
+          docCafeMatches(resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expires_at']))
+      );
+      allow delete: if false;
+    }
+
+    // Default Deny All Other Paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "Smart Cafe Ordering System",
+  "short_name": "Smart Cafe",
+  "description": "Scan table QR to browse menu, customize drinks, track live prep timer, split bill & pay via Paytm UPI.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6EEE1",
+  "theme_color": "#F26B2C",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

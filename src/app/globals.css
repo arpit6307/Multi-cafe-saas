@@ -1,0 +1,324 @@
+@import "tailwindcss";
+
+:root {
+  /* Obsidian Bistro & Silk Ivory Luxury Hospitality Tokens */
+  --espresso: #0b0d11;
+  --roast: #141821;
+  --roast-elevated: #1c2230;
+  --crema: #f8f7f4;
+  --crema-card: #ffffff;
+  --oat: #efece6;
+  --orange: #ea580c;
+  --orange-hover: #c2410c;
+  --latte: #d4a373;
+  --matcha: #10b981;
+  --sky: #3b82f6;
+  --amber: #f59e0b;
+  --crimson: #ef4444;
+  --ink: #0f172a;
+  --ink-muted: #64748b;
+}
+
+@theme inline {
+  --color-espresso: var(--espresso);
+  --color-roast: var(--roast);
+  --color-crema: var(--crema);
+  --color-crema-card: var(--crema-card);
+  --color-oat: var(--oat);
+  --color-orange: var(--orange);
+  --color-latte: var(--latte);
+  --color-matcha: var(--matcha);
+  --color-sky: var(--sky);
+  --color-amber: var(--amber);
+  --color-crimson: var(--crimson);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --font-sans: "Poppins", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html,
+body {
+  min-height: 100dvh;
+  font-family: "Poppins", "Noto Sans Devanagari", system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+  scroll-behavior: smooth;
+}
+
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(234, 88, 12, 0.5) #0b0d11;
+}
+
+html::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html::-webkit-scrollbar-track {
+  background: #0b0d11;
+}
+
+html::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(212, 163, 115, 0.6), rgba(234, 88, 12, 0.78));
+  border-radius: 9999px;
+  border: 2px solid #0b0d11;
+}
+
+html::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #d4a373, #ea580c);
+}
+
+/* Guest vs Dark UI helpers */
+.guest-surface {
+  background-color: var(--crema);
+  background-image:
+    radial-gradient(circle at 8% 6%, rgba(234, 88, 12, 0.055), transparent 36%),
+    radial-gradient(circle at 92% 14%, rgba(212, 163, 115, 0.14), transparent 38%),
+    radial-gradient(circle at 50% 100%, rgba(16, 185, 129, 0.03), transparent 45%);
+  color: var(--ink);
+}
+
+.dark-surface {
+  background-color: var(--espresso);
+  background-image:
+    radial-gradient(circle at 16% 6%, rgba(234, 88, 12, 0.09), transparent 42%),
+    radial-gradient(circle at 86% 14%, rgba(212, 163, 115, 0.08), transparent 38%),
+    radial-gradient(circle at 50% 100%, rgba(59, 130, 246, 0.04), transparent 45%);
+  color: #f8fafc;
+}
+
+.mono-label {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbars for sidebars, panels, drawers & dropdowns */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 4px 0;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(234, 88, 12, 0.78);
+}
+
+.custom-scrollbar-crema {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.3) transparent;
+}
+.custom-scrollbar-crema::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar-crema::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 4px 0;
+}
+.custom-scrollbar-crema::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+.custom-scrollbar-crema::-webkit-scrollbar-thumb:hover {
+  background: rgba(234, 88, 12, 0.75);
+}
+
+/* Hide scrollbars on horizontal chip rails */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Disable diagonal glare/lift for custom dropdown menu options */
+button.no-btn-fx::after,
+a.no-btn-fx::after {
+  display: none !important;
+}
+button.no-btn-fx:hover,
+button.no-btn-fx:active {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+/* Modern GPU-accelerated button & CTA hover micro-interactions */
+button:not(:disabled),
+a.btn-modern,
+[role="button"]:not([aria-disabled="true"]) {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease,
+    border-color 220ms ease,
+    color 200ms ease,
+    opacity 200ms ease;
+}
+
+button:not(:disabled)::after,
+a.btn-modern::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.18) 50%,
+    transparent 80%
+  );
+  transform: translateX(-125%);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  button:not(:disabled):hover,
+  a.btn-modern:hover {
+    transform: translateY(-1.5px);
+    box-shadow: 0 12px 28px -12px rgba(234, 88, 12, 0.42);
+  }
+
+  button:not(:disabled):hover::after,
+  a.btn-modern:hover::after {
+    transform: translateX(125%);
+  }
+}
+
+button:not(:disabled):active,
+a.btn-modern:active {
+  transform: translateY(0) scale(0.975);
+  box-shadow: 0 4px 10px -6px rgba(11, 13, 17, 0.35);
+}
+
+.card-interactive {
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease;
+}
+
+@media (hover: hover) {
+  .card-interactive:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 20px 38px -18px rgba(15, 23, 42, 0.22);
+  }
+}
+
+/* Motion rules */
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes bellPulse {
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(234, 88, 12, 0.45);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 22px rgba(234, 88, 12, 0);
+  }
+  100% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(234, 88, 12, 0);
+  }
+}
+
+@keyframes liveBlink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes ticketFlash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(234, 88, 12, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(234, 88, 12, 0.55);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 250ms ease-out both;
+}
+
+.animate-bell-pulse {
+  animation: bellPulse 2.2s ease-out infinite;
+}
+
+.animate-live-dot {
+  animation: liveBlink 1.6s ease-in-out infinite;
+}
+
+.animate-ticket-flash {
+  animation: ticketFlash 900ms ease-in-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  button:not(:disabled),
+  button:not(:disabled)::after,
+  a.btn-modern,
+  a.btn-modern::after,
+  .card-interactive {
+    transition: none !important;
+    transform: none !important;
+  }
+  .animate-sheet-up,
+  .animate-bell-pulse,
+  .animate-live-dot,
+  .animate-ticket-flash {
+    animation: none !important;
+  }
+}
+
+/* Print styles for KOT & GST Customer Bill */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
