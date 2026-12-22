@@ -9,7 +9,11 @@ import {
 import type { PlatformBillingConfig, PlatformPlan } from "@/lib/types";
 
 const PROJECT_ID =
-  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "cafe-ordering-system-7bf6e";
+  (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "")
+    .replace(/\\n|\\r/g, "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim() || "cafe-ordering-system-7bf6e";
 
 async function getPublicBillingDoc(): Promise<PlatformBillingConfig> {
   try {

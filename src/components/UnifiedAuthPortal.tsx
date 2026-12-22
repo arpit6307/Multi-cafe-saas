@@ -178,11 +178,34 @@ export function UnifiedAuthPortal() {
           headers,
           body: syncInput ? JSON.stringify(syncInput) : undefined,
         });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data: {
+          role?: string;
+          isPlatformAdmin?: boolean;
+          cafeInitialized?: boolean;
+          cafeId?: string;
+          cafeName?: string;
+          pendingSubscription?: SubscriptionRequest | null;
+          user?: { uid: string; email: string; name: string };
+          disabled?: boolean;
+          error?: string;
+        } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+        } catch {
+          setError(
+            `Server returned an invalid response (HTTP ${res.status}). Please check Vercel env vars / logs.`
+          );
+          setResolved(null);
+          setChecking(false);
+          return;
+        }
         if (!res.ok) {
           if (data.disabled) {
             setError(data.error || "Your account has been disabled.");
             await signOut(auth);
+          } else if (data.error) {
+            setError(data.error);
           }
           setResolved(null);
           setChecking(false);
@@ -190,13 +213,17 @@ export function UnifiedAuthPortal() {
         }
 
         const authInfo: AuthResolution = {
-          role: data.role as AppRole,
+          role: (data.role as AppRole) || "customer",
           isPlatformAdmin: Boolean(data.isPlatformAdmin),
           cafeInitialized: Boolean(data.cafeInitialized),
           cafeId: data.cafeId,
           cafeName: data.cafeName,
           pendingSubscription: data.pendingSubscription ?? null,
-          user: data.user,
+          user: data.user ?? {
+            uid: user.uid,
+            email: user.email || "",
+            name: user.displayName || user.email?.split("@")[0] || "Account",
+          },
         };
         setResolved(authInfo);
         if (data.pendingSubscription) {

@@ -1,7 +1,4 @@
 import { createVerify } from "node:crypto";
-import { cert, getApps, initializeApp, applicationDefault } from "firebase-admin/app";
-import { getAuth as getAdminAuth } from "firebase-admin/auth";
-import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
 import {
   fromFirestoreDocument,
   toFirestoreFields,
@@ -9,39 +6,88 @@ import {
   type FirestoreRestDocument,
 } from "./firestore-rest";
 
-const PROJECT_ID =
-  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "cafe-ordering-system-7bf6e";
+function cleanServerEnv(value: string | undefined, fallback: string): string {
+  const cleaned = (value ?? "")
+    .replace(/\\n|\\r/g, "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim();
+  return cleaned || fallback;
+}
+
+const PROJECT_ID = cleanServerEnv(
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  "cafe-ordering-system-7bf6e"
+);
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
 
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
 function hasAdminCredentials(): boolean {
   return Boolean(
-    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
-      (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim() ||
+      (process.env.FIREBASE_CLIENT_EMAIL?.trim() &&
+        process.env.FIREBASE_PRIVATE_KEY?.trim()) ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
   );
 }
 
-function getAdminAppSafe() {
-  if (!hasAdminCredentials()) return null;
-  if (getApps().length > 0) return getApps()[0];
+interface AdminSdkHandle {
+  app: import("firebase-admin/app").App;
+  getAuth: typeof import("firebase-admin/auth").getAuth;
+  getFirestore: typeof import("firebase-admin/firestore").getFirestore;
+}
 
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-    const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-    return initializeApp({ credential: cert(parsed), projectId: PROJECT_ID });
+let cachedAdminSdk: AdminSdkHandle | null | undefined = undefined;
+
+async function getAdminSdkSafe(): Promise<AdminSdkHandle | null> {
+  if (cachedAdminSdk !== undefined) return cachedAdminSdk;
+  if (!hasAdminCredentials()) {
+    cachedAdminSdk = null;
+    return null;
   }
-  if (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
-    return initializeApp({
-      credential: cert({
+
+  try {
+    const [{ cert, getApps, initializeApp, applicationDefault }, { getAuth }, { getFirestore }] =
+      await Promise.all([
+        import("firebase-admin/app"),
+        import("firebase-admin/auth"),
+        import("firebase-admin/firestore"),
+      ]);
+
+    let app: import("firebase-admin/app").App;
+    if (getApps().length > 0) {
+      app = getApps()[0];
+    } else if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim()) {
+      const raw = process.env.FIREBASE_SERVICE_ACCOUNT_KEY.trim();
+      const parsed = JSON.parse(raw);
+      app = initializeApp({ credential: cert(parsed), projectId: PROJECT_ID });
+    } else if (
+      process.env.FIREBASE_CLIENT_EMAIL?.trim() &&
+      process.env.FIREBASE_PRIVATE_KEY?.trim()
+    ) {
+      app = initializeApp({
+        credential: cert({
+          projectId: PROJECT_ID,
+          clientEmail: process.env.FIREBASE_CLIENT_EMAIL.trim(),
+          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+        }),
         projectId: PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
-      }),
-      projectId: PROJECT_ID,
-    });
+      });
+    } else {
+      app = initializeApp({ credential: applicationDefault(), projectId: PROJECT_ID });
+    }
+
+    cachedAdminSdk = { app, getAuth, getFirestore };
+    return cachedAdminSdk;
+  } catch (err) {
+    console.warn(
+      "[firebase-server] Admin SDK unavailable; falling back to REST/JWT verifier:",
+      err instanceof Error ? err.message : err
+    );
+    cachedAdminSdk = null;
+    return null;
   }
-  return initializeApp({ credential: applicationDefault(), projectId: PROJECT_ID });
 }
 
 export interface VerifiedCaller {
@@ -91,9 +137,9 @@ export async function verifyCallerToken(
     throw new AuthError("Missing Authorization Bearer token", 401);
   }
 
-  const adminApp = getAdminAppSafe();
-  if (adminApp) {
-    const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+  const adminSdk = await getAdminSdkSafe();
+  if (adminSdk) {
+    const decoded = await adminSdk.getAuth(adminSdk.app).verifyIdToken(idToken);
     const isAnonymous = decoded.firebase?.sign_in_provider === "anonymous";
     if (isAnonymous) {
       throw new AuthError("Please sign in with Email/Password or Google", 401);
@@ -204,9 +250,9 @@ export class FirestoreServerClient {
     collectionName: string,
     docId: string
   ): Promise<(T & { id: string }) | null> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      const snap = await getAdminFirestore(adminApp)
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      const snap = await adminSdk.getFirestore(adminSdk.app)
         .collection(collectionName)
         .doc(docId)
         .get();
@@ -228,9 +274,9 @@ export class FirestoreServerClient {
     collectionName: string,
     pageSize = 300
   ): Promise<Array<T & { id: string }>> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      const snap = await getAdminFirestore(adminApp)
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      const snap = await adminSdk.getFirestore(adminSdk.app)
         .collection(collectionName)
         .limit(pageSize)
         .get();
@@ -254,9 +300,9 @@ export class FirestoreServerClient {
     value: string | number | boolean,
     limitCount = 50
   ): Promise<Array<T & { id: string }>> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      const snap = await getAdminFirestore(adminApp)
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      const snap = await adminSdk.getFirestore(adminSdk.app)
         .collection(collectionName)
         .where(fieldPath, "==", value)
         .limit(limitCount)
@@ -298,9 +344,9 @@ export class FirestoreServerClient {
     filters: Array<{ fieldPath: string; value: string | number | boolean }>,
     limitCount = 50
   ): Promise<Array<T & { id: string }>> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      let q: FirebaseFirestore.Query = getAdminFirestore(adminApp).collection(
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      let q: FirebaseFirestore.Query = adminSdk.getFirestore(adminSdk.app).collection(
         collectionName
       );
       for (const f of filters) {
@@ -350,9 +396,9 @@ export class FirestoreServerClient {
     data: Record<string, unknown>,
     precondition?: { exists: boolean }
   ): Promise<void> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      const ref = getAdminFirestore(adminApp).collection(collectionName).doc(docId);
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      const ref = adminSdk.getFirestore(adminSdk.app).collection(collectionName).doc(docId);
       if (precondition?.exists === false) {
         await ref.create(data);
       } else {
@@ -390,9 +436,9 @@ export class FirestoreServerClient {
     docId: string,
     updates: Record<string, unknown>
   ): Promise<void> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      await getAdminFirestore(adminApp)
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      await adminSdk.getFirestore(adminSdk.app)
         .collection(collectionName)
         .doc(docId)
         .update(updates);
@@ -420,9 +466,9 @@ export class FirestoreServerClient {
   }
 
   async deleteDoc(collectionName: string, docId: string): Promise<void> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      await getAdminFirestore(adminApp).collection(collectionName).doc(docId).delete();
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      await adminSdk.getFirestore(adminSdk.app).collection(collectionName).doc(docId).delete();
       return;
     }
 
@@ -444,9 +490,9 @@ export class FirestoreServerClient {
       updateMask?: string[];
     }>
   ): Promise<void> {
-    const adminApp = getAdminAppSafe();
-    if (adminApp) {
-      const db = getAdminFirestore(adminApp);
+    const adminSdk = await getAdminSdkSafe();
+    if (adminSdk) {
+      const db = adminSdk.getFirestore(adminSdk.app);
       await db.runTransaction(async (tx) => {
         for (const w of writes) {
           const ref = db.collection(w.collection).doc(w.docId);

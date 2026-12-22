@@ -19,24 +19,40 @@ import {
 import { getFirestore, type Firestore } from "firebase/firestore";
 import { getStorage, type FirebaseStorage } from "firebase/storage";
 
+function cleanEnv(value: string | undefined, fallback: string): string {
+  const cleaned = (value ?? "")
+    .replace(/\\n|\\r/g, "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim();
+  return cleaned || fallback;
+}
+
 export const firebaseConfig = {
-  apiKey:
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-    "AIzaSyBx4xkW0HK4isFNAhddw8JKzYZrxVU53ck",
-  authDomain:
-    process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ||
-    "cafe-ordering-system-7bf6e.firebaseapp.com",
-  projectId:
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
-    "cafe-ordering-system-7bf6e",
-  storageBucket:
-    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ||
-    "cafe-ordering-system-7bf6e.firebasestorage.app",
-  messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "300054891936",
-  appId:
-    process.env.NEXT_PUBLIC_FIREBASE_APP_ID ||
-    "1:300054891936:web:68a285d683a10aff3ce8c5",
+  apiKey: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
+    "AIzaSyBx4xkW0HK4isFNAhddw8JKzYZrxVU53ck"
+  ),
+  authDomain: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
+    "cafe-ordering-system-7bf6e.firebaseapp.com"
+  ),
+  projectId: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+    "cafe-ordering-system-7bf6e"
+  ),
+  storageBucket: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
+    "cafe-ordering-system-7bf6e.firebasestorage.app"
+  ),
+  messagingSenderId: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
+    "300054891936"
+  ),
+  appId: cleanEnv(
+    process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
+    "1:300054891936:web:68a285d683a10aff3ce8c5"
+  ),
 };
 
 let cachedApp: FirebaseApp | null = null;
